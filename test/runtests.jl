@@ -227,3 +227,19 @@ end
     @test startswith(AIReview.banner("review"), "> 🤖 AI-generated review, not checked by a human")
     @test occursin("Assisted by Claude Sonnet 5.5", AIReview.footer("Claude Sonnet 5.5"))
 end
+
+@testset "head moved" begin
+    head = Ref("abc")
+    server = HTTP.serve!(req -> HTTP.Response(200, ["Content-Type" => "application/json"],
+                                              JSON.json(Dict("head" => Dict("sha" => head[])))), "127.0.0.1", 0)
+    try
+        gh = AIReview.GitHub("http://127.0.0.1:$(HTTP.port(server))", "FluxML", 0, 0, "", "t", typemax(DateTime))
+        job = Job(:pr, "FluxML/Flux.jl", 1, "abc", "someone", "MEMBER", "t", String[], Dict{String,Any}())
+        @test !AIReview.head_moved(gh, job)
+        head[] = "def"
+        @test AIReview.head_moved(gh, job)
+        @test !AIReview.head_moved(gh, Job(:issue, "FluxML/Flux.jl", 2, "", "someone", "MEMBER", "t", String[], Dict{String,Any}()))
+    finally
+        close(server)
+    end
+end

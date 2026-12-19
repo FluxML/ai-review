@@ -176,6 +176,14 @@ function record_failure!(st, job, msg; log)
     end
 end
 
+"Whether new commits reached the PR while it was being reviewed: only its latest state is worth posting."
+head_moved(gh, job) = job.kind == :pr && ghget(gh, "/repos/$(job.repo)/pulls/$(job.number)")["head"]["sha"] != job.sha
+
+function drop_outdated(key; log)
+    log("dropped the review of $key: new commits arrived meanwhile; the latest state is reviewed after the quiet period")
+    return nothing
+end
+
 "Review one PR or triage one issue: prepare, run the agent (escalating if asked), check, publish."
 function process_job!(cfg, gh, st, job::Job; log=logline, keep=false)
     key = "$(job.repo)#$(job.number)"
@@ -210,6 +218,7 @@ function process_job!(cfg, gh, st, job::Job; log=logline, keep=false)
         res = run_review(cfg, ctx, ctx.model, schema, broker)
         ledger_entry!(st, res; kind=string(job.kind), key)
         update_usage!(st, res.limits) || (res.ok && log("warning: no rate-limit event in the run"))
+        head_moved(gh, job) && return drop_outdated(key; log)
         reasons = copy(ctx.route_reasons)
         if res.ok && ctx.model == cfg["models"]["default"] && get(res.output, "escalate", false) === true
             gate = budget_gate(cfg, st)
@@ -218,6 +227,7 @@ function process_job!(cfg, gh, st, job::Job; log=logline, keep=false)
                 res2 = run_review(cfg, ctx, cfg["models"]["strong"], schema, broker)
                 ledger_entry!(st, res2; kind=string(job.kind), key)
                 update_usage!(st, res2.limits)
+                res2.ok && head_moved(gh, job) && return drop_outdated(key; log)
                 res2.ok && (res = res2; push!(reasons, "escalated by the default model"))
             else
                 log("not escalating $key: $(gate.reason)")
