@@ -2,7 +2,8 @@
 
 [github]
 org = "FluxML"
-repos = ["*"]                  # "*": every non-archived, non-fork repo of the org; or list names
+# "*": every non-archived, non-fork repo of the org; other entries add repos, also of other orgs.
+repos = ["*", "JuliaML/MLUtils.jl", "JuliaML/MLCore.jl", "JuliaGraphs/GraphNeuralNetworks.jl"]
 exclude_repos = ["ai-review"]
 # Who posts: "user" posts as you, with a banner saying the comment is AI-generated and not
 # checked by a human; "app" posts as the GitHub App below.
@@ -10,6 +11,8 @@ post_as = "user"
 # Your token for "user": a fine-grained token (see the README). If the file is missing, the
 # bot falls back to $GITHUB_TOKEN, then to `gh auth token`, which can push code.
 token_file = "~/.config/ai-review/github-token"
+# A fine-grained token belongs to one organization: one more per other organization in `repos`.
+token_files = { JuliaML = "~/.config/ai-review/github-token-juliaml", JuliaGraphs = "~/.config/ai-review/github-token-juliagraphs" }
 app_id = 0
 installation_id = 0            # 0: looked up from the org
 private_key = "~/.config/ai-review/app.pem"
@@ -65,6 +68,10 @@ total_pause = 0.70             # pause when all your use passes this
 usage_max_age_minutes = 20
 
 [runner]
+# Run outside contributors' PR code once its CI has run. Safe only where every outside
+# contributor's CI needs a maintainer's approval (the repo's Actions setting); most repos ask
+# it only of first-time contributors, so this is off and only members' code runs.
+trust_ci_approval = false
 mode = "podman"                # "local" runs Claude directly with no code execution (development only)
 cpus = 8
 cpuset = "8-15"

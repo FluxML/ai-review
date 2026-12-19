@@ -42,7 +42,7 @@ function known_secrets(cfg, gh)
             isempty(get(ENV, var, "")) || push!(SECRET_CACHE, ENV[var])
         end
     end
-    return vcat(SECRET_CACHE, isempty(gh.token) ? String[] : [gh.token])
+    return vcat(SECRET_CACHE, filter(!isempty, [gh.token; collect(values(gh.owner_tokens))]))
 end
 
 function refresh_usage!(cfg, st)
@@ -96,14 +96,14 @@ function keeping_subscription(f, cfg, gh, job; log)
     gh.app_id == 0 && cfg["mode"]["post"] || return f()
     node = get(job.item, "node_id", nothing)
     prior = node === nothing ? nothing : try
-        thread_subscription(gh, node)
+        thread_subscription(gh, node; owner=first(split(job.repo, '/')))
     catch e
         log("could not read the thread subscription: " * sprint(showerror, e)); nothing
     end
     result = f()
     if prior in ("UNSUBSCRIBED", "IGNORED")
         try
-            set_thread_subscription!(gh, node, prior)
+            set_thread_subscription!(gh, node, prior; owner=first(split(job.repo, '/')))
         catch e
             log("could not restore the thread subscription: " * sprint(showerror, e))
         end
@@ -298,6 +298,13 @@ function serve(cfg; log=logline)
     check_posting_identity(cfg, GitHub(cfg))
     cfg["mode"]["post"] && get(cfg["github"], "post_as", "app") == "user" && !uses_token_file(cfg) &&
         log("WARNING: posting with the gh CLI's token, which can push code; a fine-grained token in github.token_file is safer")
+    if cfg["mode"]["post"] && uses_token_file(cfg)
+        gh = GitHub(cfg)
+        for owner in unique(first(split(fullrepo(cfg, r), '/')) for r in cfg["github"]["repos"] if r != "*")
+            lowercase(owner) == lowercase(cfg["github"]["org"]) || haskey(gh.owner_tokens, lowercase(owner)) ||
+                log("WARNING: no token for $owner in github.token_files: posting to its repos will fail")
+        end
+    end
     repos = cfg["github"]["repos"] == ["*"] ? "all non-archived $(cfg["github"]["org"]) repos" : join(cfg["github"]["repos"], ", ")
     log("ai-review started: $repos; posting $(cfg["mode"]["post"] ? "on, as the $(cfg["github"]["post_as"] == "app" ? "GitHub App" : "maintainer's account")" : "off (shadow)")")
     while true

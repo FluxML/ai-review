@@ -51,12 +51,14 @@ end
 
 function execution_permission(cfg, gh, job::Job)
     cfg["runner"]["mode"] == "podman" || return false, "Code execution is not set up on this host."
-    is_member(job.association) && return true, "The author is a FluxML member."
+    is_member(job.association) && return true, "The author is a member of the repository's organization."
     cfg["selection"]["run_label"] in job.labels && return true, "A maintainer added the `$(cfg["selection"]["run_label"])` label."
-    if job.kind == :pr && runs_approved(gh, job.repo, job.sha)
+    # Off by default: most repos let returning contributors' CI start without approval.
+    if job.kind == :pr && cfg["runner"]["trust_ci_approval"] && runs_approved(gh, job.repo, job.sha)
         return true, "A maintainer approved this commit's workflow runs."
     end
     label = cfg["selection"]["run_label"]
+    cfg["runner"]["trust_ci_approval"] || return false, "Code from outside contributors does not run on this host."
     return false, "Code from outside contributors runs only after a maintainer approves the commit's workflow runs" *
                   (job.kind == :issue && !isempty(label) ? " or adds the `$label` label." : ".")
 end

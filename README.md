@@ -9,7 +9,8 @@ not checked by a human.
 ## How it works
 
 A Julia service polls GitHub every 10 minutes; nothing calls into the host. It watches every
-non-archived FluxML repository except this one.
+non-archived FluxML repository except this one, plus JuliaML/MLUtils.jl, JuliaML/MLCore.jl and
+JuliaGraphs/GraphNeuralNetworks.jl.
 
 - **Pull requests**, from everyone: the bot reviews the latest state of a PR once it has
   had no pushes for 30 minutes, never individual commits. Drafts and bots' PRs are
@@ -21,9 +22,11 @@ non-archived FluxML repository except this one.
   the config), the `breaking` label, or when Sonnet asks for a deeper look.
 - **Code execution**: the agent has a `run` tool that executes Julia in a throwaway
   container with the PR head or the merge base installed, for benchmarks and reproductions.
-  Members' code runs straight away; outside contributors' code only after a maintainer
-  approves the commit's workflow runs (the click that releases Buildkite CI). Labels to
-  switch the bot off on a thread and to allow runs on outsiders' issues are proposed in #12.
+  Only code by members of the repository's organization runs. Outside contributors' code
+  does not: the repos let a returning contributor's CI start without approval, so CI having
+  run proves nothing. With `runner.trust_ci_approval`, it runs once CI has, for repos set to
+  require approval for all outside contributors. Labels or commands to allow runs case by
+  case are proposed in #12.
 - **Budget**: the bot keeps its estimated share under 30% of each 5-hour and weekly window
   of the subscription, and pauses when total use passes 70%. Usage comes from the
   rate-limit events in Claude Code's output; if those disappear, the bot stops.
@@ -107,7 +110,10 @@ repositories (or, if `github.repos` lists some, those plus FluxML/ai-review for 
 issues), permissions **Issues** and **Pull requests** read and write, **Contents**,
 **Actions**, **Checks** and **Commit statuses** read-only. Save it with
 `(umask 077; cat > ~/.config/ai-review/github-token)`, paste, Ctrl-D. The organization must
-allow fine-grained tokens (organization settings, Personal access tokens).
+allow fine-grained tokens (organization settings, Personal access tokens). A fine-grained
+token belongs to one organization, so make one more for each other organization in
+`github.repos` (JuliaML, JuliaGraphs: the repos listed, same permissions) and list their
+files in `github.token_files`.
 
 For GPU runs: `sudo nvidia-ctk cdi generate --output=/etc/cdi/nvidia.yaml`.
 

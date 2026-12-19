@@ -390,3 +390,20 @@ end
         close(server)
     end
 end
+
+@testset "tokens per organization" begin
+    gh = AIReview.GitHub("https://api.github.com", "FluxML", 0, 0, "", "flux-token", typemax(DateTime),
+                         Dict("juliaml" => "ml-token"))
+    @test AIReview.token_for(gh, "https://api.github.com/repos/FluxML/Flux.jl/issues/1") == "flux-token"
+    @test AIReview.token_for(gh, "https://api.github.com/repos/JuliaML/MLUtils.jl/issues/1") == "ml-token"
+    @test AIReview.token_for(gh, "https://api.github.com/user") == "flux-token"
+    @test AIReview.token_for(gh, "https://api.github.com/graphql"; owner="JuliaML") == "ml-token"
+end
+
+@testset "outsiders' code" begin
+    podman = AIReview.merge_defaults(cfg, Dict{String,Any}("runner" => Dict{String,Any}("mode" => "podman")))
+    job(assoc) = Job(:pr, "JuliaML/MLUtils.jl", 1, "s1", "x", assoc, "t", String[], Dict{String,Any}())
+    @test first(AIReview.execution_permission(podman, nothing, job("MEMBER")))
+    ok, note = AIReview.execution_permission(podman, nothing, job("CONTRIBUTOR"))   # never asks GitHub
+    @test !ok && occursin("does not run", note)
+end

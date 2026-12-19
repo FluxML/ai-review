@@ -8,6 +8,7 @@ const DEFAULTS = Dict{String,Any}(
         "private_key" => "~/.config/ai-review/app.pem",
         "post_as" => "user",
         "token_file" => "~/.config/ai-review/github-token",
+        "token_files" => Dict{String,Any}(),
     ),
     "mode" => Dict{String,Any}(
         "post" => false,
@@ -66,6 +67,7 @@ const DEFAULTS = Dict{String,Any}(
         "proxy_image" => "localhost/ai-review-proxy:latest",
         "token_secret" => "claude_token",
         "depot_active_days" => 90,
+        "trust_ci_approval" => false,
         "cpus" => 8,
         "cpuset" => "8-15",
         "memory" => "32g",
