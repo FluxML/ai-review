@@ -1,12 +1,13 @@
 module AIReview
 
 using Base64, Dates, Random, Sockets, TOML
-using HTTP, JSON
+using HTTP, JSON, SHA
 
 include("config.jl")
 include("state.jl")
 include("github.jl")
 include("select.jl")
+include("coordination.jl")
 include("routing.jl")
 include("checkout.jl")
 include("render.jl")
@@ -179,13 +180,13 @@ end
 "Whether new commits reached the PR while it was being reviewed: only its latest state is worth posting."
 head_moved(gh, job) = job.kind == :pr && ghget(gh, "/repos/$(job.repo)/pulls/$(job.number)")["head"]["sha"] != job.sha
 
-function drop_outdated(key; log)
-    log("dropped the review of $key: new commits arrived meanwhile; the latest state is reviewed after the quiet period")
+function drop_stale(key, why; log)
+    log("dropped the result for $key: $why")
     return nothing
 end
 
 "Review one PR or triage one issue: prepare, run the agent (escalating if asked), check, publish."
-function process_job!(cfg, gh, st, job::Job; log=logline, keep=false)
+function process_job!(cfg, gh, st, job::Job; log=logline, keep=false, reg=nothing)
     key = "$(job.repo)#$(job.number)"
     workroot = mkpath(joinpath(cache_dir(cfg), "work"))
     workdir = mktempdir(workroot; prefix="$(basename(job.repo))-$(job.number)-", cleanup=false)
@@ -200,6 +201,7 @@ function process_job!(cfg, gh, st, job::Job; log=logline, keep=false)
             return nothing
         end
         ctx, _ = prep
+        (why = stale_reason(cfg, gh, reg, job)) === nothing || (log("skip $key: $why"); return nothing)
         schema = write_inputs!(cfg, ctx)
         if ctx.can_run && cfg["runner"]["mode"] == "podman"
             ok, out = install_deps(cfg, workdir; log)
@@ -218,7 +220,7 @@ function process_job!(cfg, gh, st, job::Job; log=logline, keep=false)
         res = run_review(cfg, ctx, ctx.model, schema, broker)
         ledger_entry!(st, res; kind=string(job.kind), key)
         update_usage!(st, res.limits) || (res.ok && log("warning: no rate-limit event in the run"))
-        head_moved(gh, job) && return drop_outdated(key; log)
+        (why = stale_reason(cfg, gh, reg, job)) === nothing || return drop_stale(key, why; log)
         reasons = copy(ctx.route_reasons)
         if res.ok && ctx.model == cfg["models"]["default"] && get(res.output, "escalate", false) === true
             gate = budget_gate(cfg, st)
@@ -227,7 +229,7 @@ function process_job!(cfg, gh, st, job::Job; log=logline, keep=false)
                 res2 = run_review(cfg, ctx, cfg["models"]["strong"], schema, broker)
                 ledger_entry!(st, res2; kind=string(job.kind), key)
                 update_usage!(st, res2.limits)
-                res2.ok && head_moved(gh, job) && return drop_outdated(key; log)
+                res2.ok && (why = stale_reason(cfg, gh, reg, job)) !== nothing && return drop_stale(key, why; log)
                 res2.ok && (res = res2; push!(reasons, "escalated by the default model"))
             else
                 log("not escalating $key: $(gate.reason)")
@@ -235,7 +237,10 @@ function process_job!(cfg, gh, st, job::Job; log=logline, keep=false)
         end
         res.ok || (record_failure!(st, job, res.error; log); return nothing)
         name = pretty_model(res.model_id)
-        body = job.kind == :pr ? render_review(res.output, ctx; model_name=name) : render_triage(res.output, ctx; model_name=name)
+        mk = marker(; kind=job.kind == :pr ? "review" : "triage", sha=job.sha, by=reg === nothing ? "" : reg.self,
+                    n=job.kind == :pr ? count(r -> !haskey(r, "skipped"), st.data["prs"][key]["reviews"]) + 1 : 1)
+        body = job.kind == :pr ? render_review(res.output, ctx; model_name=name, marker=mk) :
+                                 render_triage(res.output, ctx; model_name=name, marker=mk)
         labels = job.kind == :issue ? valid_labels(res.output, ctx.labels_available) : String[]
         if leaks_secret(body, known_secrets(cfg, gh)) || leaks_secret(JSON.json(res.output), known_secrets(cfg, gh))
             log("ALERT $key: the output contains a credential-shaped string; nothing was posted. Log: $(res.log)")
@@ -267,7 +272,8 @@ end
 function poll_once(cfg; log=logline)
     st = load_state(state_path(cfg))
     gh = GitHub(cfg)
-    jobs = select_jobs(cfg, gh, st; log)
+    reg = load_registry(cfg, gh; log)
+    jobs = select_jobs(cfg, gh, st; log, reg)
     save!(st)
     isempty(jobs) && return 0
     n = 0
@@ -275,7 +281,7 @@ function poll_once(cfg; log=logline)
         n >= cfg["mode"]["max_jobs_per_poll"] && break
         gate = budget_gate(cfg, st; refresh=() -> refresh_usage!(cfg, st))
         gate.ok || (log("paused: $(gate.reason); $(length(jobs) - n) waiting"); break)
-        process_job!(cfg, gh, st, job; log)
+        process_job!(cfg, gh, st, job; log, reg)
         n += 1
     end
     return n

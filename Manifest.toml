@@ -2,10 +2,10 @@
 
 julia_version = "1.13.5"
 manifest_format = "2.1"
-project_hash = "a8ec54a2d3eb0becbc27e88504edd66a23313034"
+project_hash = "50acd2981ba1f70c36c7f6527c4fababf4bbfd18"
 
 [[deps.AIReview]]
-deps = ["Base64", "Dates", "HTTP", "JSON", "Random", "Sockets", "TOML"]
+deps = ["Base64", "Dates", "HTTP", "JSON", "Random", "SHA", "Sockets", "TOML"]
 path = "."
 uuid = "6b1e8a52-3f0c-4f7e-9a51-2c8d7e4b9f13"
 version = "0.1.0"

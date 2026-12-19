@@ -249,3 +249,61 @@ end
         close(server)
     end
 end
+
+@testset "coordination" begin
+    mk = AIReview.marker(; kind="review", sha="abc", by="alice", n=2)
+    @test AIReview.parse_marker("x\n$mk\ny") == Dict("kind" => "review", "sha" => "abc", "by" => "alice", "n" => "2")
+    @test AIReview.parse_marker("<!-- ai-review -->") == Dict{String,String}()
+    @test AIReview.parse_marker("no marker") === nothing
+    @test AIReview.parse_marker(sanitize("$mk text")) === nothing   # the agent cannot forge one
+
+    Reg, Inst = AIReview.Registry, AIReview.Instance
+    ranks = [(AIReview.instance_rank(Reg("a", [Inst("a", []), Inst("b", [])]), "FluxML/Flux.jl", n),
+              AIReview.instance_rank(Reg("b", [Inst("a", []), Inst("b", [])]), "FluxML/Flux.jl", n)) for n in 1:40]
+    @test all(r -> sort(collect(r)) == [0, 1], ranks)
+    @test (0, 1) in ranks && (1, 0) in ranks
+    @test AIReview.instance_rank(Reg("z", [Inst("a", []), Inst("b", [])]), "FluxML/Flux.jl", 1) == 2
+    @test AIReview.instance_rank(Reg("a", [Inst("a", []), Inst("c", ["NNlib.jl"])]), "FluxML/Flux.jl", 1) == 0
+
+    st = State(tempname(), empty_state())
+    pr2 = Dict{String,Any}("draft" => false, "user" => Dict{String,Any}("login" => "x", "type" => "User"),
+                           "author_association" => "MEMBER", "labels" => [], "head" => Dict("sha" => "s1"), "number" => 1)
+    ps2 = Dict{String,Any}("seen" => Dict{String,Any}("s1" => isotime(now(UTC) - Hour(2))), "reviews" => Any[], "baseline" => "")
+    @test pr_skip_reason(cfg, st, pr2, ps2; delay=200) == "another instance goes first"
+    @test pr_skip_reason(cfg, st, pr2, ps2; delay=60) === nothing
+
+    comments = Ref(Any[])
+    head = Ref("s1")
+    server = HTTP.serve!("127.0.0.1", 0) do req
+        path = first(split(req.target, '?'))
+        body = endswith(path, "/comments") ? comments[] : Dict("head" => Dict("sha" => head[]))
+        HTTP.Response(200, ["Content-Type" => "application/json"], JSON.json(body))
+    end
+    try
+        gh = AIReview.GitHub("http://127.0.0.1:$(HTTP.port(server))", "FluxML", 0, 0, "", "t", typemax(DateTime))
+        reg = Reg("me", [Inst("me", []), Inst("b", [])])
+        c(login, body; at=isotime()) = Dict("user" => Dict("login" => login), "body" => body, "updated_at" => at)
+        review(by, sha; n=1, at=isotime()) = c(by, AIReview.marker(; kind="review", sha, by, n); at)
+        reason() = AIReview.others_pr_reason(cfg, gh, reg, Dict{String,Any}("reviews" => Any[]), "FluxML/Flux.jl", pr2)
+
+        comments[] = [review("b", "s1")];                      @test reason() == "reviewed by b"
+        comments[] = [review("mallory", "s1")];                @test reason() === nothing
+        comments[] = [review("me", "s1")];                     @test reason() === nothing
+        comments[] = [review("b", "s0")];                      @test reason() == "reviewed recently by another instance"
+        comments[] = [review("b", "s0"; at=isotime(now(UTC) - Hour(3)))]; @test reason() === nothing
+        comments[] = [review("b", "s0"; n=10, at=isotime(now(UTC) - Day(3)))]
+        @test reason() == "review cap reached across instances"
+
+        comments[] = [c("b", AIReview.marker(; kind="triage", by="b"))]
+        @test AIReview.others_issue_reason(gh, reg, "FluxML/Flux.jl", 1) == "triaged by b"
+
+        job = Job(:pr, "FluxML/Flux.jl", 1, "s1", "x", "MEMBER", "t", String[], Dict{String,Any}())
+        comments[] = [review("b", "s1")]
+        @test AIReview.stale_reason(cfg, gh, reg, job) == "reviewed by b meanwhile"
+        @test AIReview.stale_reason(cfg, gh, nothing, job) === nothing
+        head[] = "s2"
+        @test startswith(AIReview.stale_reason(cfg, gh, reg, job), "new commits arrived")
+    finally
+        close(server)
+    end
+end

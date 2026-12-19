@@ -32,6 +32,14 @@ function personal_token(g)
     isempty(tok) ? strip(read(`gh auth token`, String)) : tok
 end
 
+"The account comments go out under: the maintainer's, or the App's bot account."
+function whoami(gh::GitHub)
+    gh.app_id == 0 && return ghget(gh, "/user")["login"]
+    hdr = ["Authorization" => "Bearer $(app_jwt(gh.app_id, gh.key_path))", "Accept" => "application/vnd.github+json",
+           "User-Agent" => "ai-review"]
+    return JSON.parse(String(HTTP.request("GET", "$(gh.api)/app", hdr).body))["slug"] * "[bot]"
+end
+
 uses_token_file(cfg) = (f = expandpath(get(cfg["github"], "token_file", ""));
                         !isempty(f) && isfile(f))
 
@@ -121,8 +129,8 @@ function ghpaged(gh, path; query=nothing, max_pages=10, stop=nothing)
     return out
 end
 
-function get_file(gh, repo, path, ref)
-    r = ghrequest(gh, "GET", "/repos/$repo/contents/$path"; query=Dict("ref" => ref),
+function get_file(gh, repo, path, ref=nothing)
+    r = ghrequest(gh, "GET", "/repos/$repo/contents/$path"; query=ref === nothing ? nothing : Dict("ref" => ref),
                   accept="application/vnd.github.raw+json", allow=(404,))
     return r.status == 404 ? nothing : String(copy(r.body))
 end
