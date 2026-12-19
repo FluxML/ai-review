@@ -36,8 +36,9 @@ The agent never has a shell next to the token, and nothing it writes is posted u
   servers or settings from the PR. `CLAUDE.md` and `.claude/` in the PR are renamed, and
   symlinks become plain files.
 - `run` executes in a second container with no token and no network, capped in cores,
-  memory and time. Dependencies are installed beforehand through a proxy that allows only
-  the Julia package servers and GitHub.
+  memory and time; the reviewer reaches it through a Unix socket, not the network.
+  Dependencies are installed beforehand through a proxy that allows only the Julia package
+  servers and GitHub; the install container has no DNS and no other route out.
 - The agent returns JSON; the poller writes the comment, removes @mentions, images, HTML and
   links outside GitHub and Julia sites, and refuses to post anything containing a
   credential-shaped string.
@@ -62,6 +63,16 @@ systemctl --user enable --now ai-review.service ai-review-refresh.timer
 ```
 
 For GPU runs: `sudo nvidia-ctk cdi generate --output=/etc/cdi/nvidia.yaml`.
+
+Optional, as root:
+
+- Pin benchmark runs to the cores in `runner.cpuset` (less noisy timings): delegate the
+  cpuset controller with `systemctl edit user@.service`, adding `[Service]` and
+  `Delegate=cpu cpuset io memory pids`, then log out and back in.
+- Ubuntu's AppArmor profile for `pasta` refuses Podman's signal to stop it, so removing the
+  last container on the internal network logs `kill network process: permission denied`.
+  It is harmless (the proxy keeps that network up), and the packaged profile has no local
+  override to fix it in.
 
 ## Operating it
 

@@ -3,13 +3,19 @@
 
 const NETWORK = "ai-review-int"
 const PROXY_NAME = "ai-review-proxy"
-const PROXY_URL = "http://$PROXY_NAME:8888"
+const NETWORK_SUBNET = "10.89.77.0/24"
+const PROXY_IP = "10.89.77.2"
+const PROXY_URL = "http://$PROXY_IP:8888"
 
 shared_depot(cfg) = mkpath(joinpath(cache_dir(cfg), "depot"))
 
-function sandbox_flags(name)
-    ["--rm", "--name", name, "--userns=nomap", "--cap-drop=all", "--security-opt=no-new-privileges",
-     "--read-only", "--tmpfs=/tmp:rw,size=4g,mode=1777", "--pids-limit=4096"]
+# Code runs as an unprivileged user (a sub-UID on the host) with no capabilities. GPU runs
+# cannot have a read-only root: NVIDIA's CDI hooks write into it before the container starts.
+function sandbox_flags(name; gpu=false)
+    flags = ["--rm", "--name", name, "--user=1000:1000", "--cap-drop=all", "--security-opt=no-new-privileges",
+             "--tmpfs=/tmp:rw,size=4g,mode=1777", "--pids-limit=4096"]
+    gpu ? push!(flags, "--device=nvidia.com/gpu=all") : push!(flags, "--read-only")
+    return flags
 end
 
 const DEPOT_ENV = ["-e", "JULIA_DEPOT_PATH=/depot/review:/depot/shared:", "-e", "JULIA_LOAD_PATH=@:@tools:@stdlib",
@@ -50,6 +56,12 @@ function gpu_free(cfg)
     isempty(strip(apps)) || return false
     used = parse(Int, strip(readchomp(`nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits`)))
     return used <= cfg["runner"]["gpu_max_used_mib"]
+end
+
+"Whether systemd delegates the cpuset controller to this user's containers (needed to pin cores)."
+function cpuset_delegated()
+    f = "/sys/fs/cgroup/user.slice/user-$(readchomp(`id -u`)).slice/user@$(readchomp(`id -u`)).service/cgroup.controllers"
+    isfile(f) && occursin("cpuset", read(f, String))
 end
 
 function prepare_dirs!(workdir)
@@ -127,25 +139,46 @@ function run_code(cfg, workdir, args; log=println)
     for d in ("head", "base")
         isdir(joinpath(workdir, d)) && append!(mounts, ["-v", "$(joinpath(workdir, d)):/work/$d:ro"])
     end
-    limits = ["--network=none", "--cpus=$(r["cpus"])", "--cpuset-cpus=$(r["cpuset"])", "--memory=$(r["memory"])",
+    pin = isempty(r["cpuset"]) || !cpuset_delegated() ? String[] : ["--cpuset-cpus=$(r["cpuset"])"]
+    limits = ["--network=none", "--cpus=$(r["cpus"])", pin..., "--memory=$(r["memory"])",
               "--timeout=$timeout", "-e", "JULIA_NUM_THREADS=$(r["cpus"])", "-e", "JULIA_PKG_OFFLINE=true"]
-    gpu && push!(limits, "--device=nvidia.com/gpu=all")
-    cmd = `podman run $(sandbox_flags("air-run-$(basename(workdir))-$k")) $limits $DEPOT_ENV $mounts -w /work/run
+    cmd = `podman run $(sandbox_flags("air-run-$(basename(workdir))-$k"; gpu)) $limits $DEPOT_ENV $mounts -w /work/run
            $(r["runner_image"]) julia --startup-file=no --project=/work/$checkout /work/run/script.jl`
     out, code, dt = capture(cmd)
     log("run $k ($checkout$(gpu ? ", gpu" : "")): exit $code after $(round(Int, dt)) s")
-    status = code == 0 ? "exit 0" : code == 124 || code == 137 ? "killed (time or memory limit), exit $code" : "exit $code"
+    status = code == 0 ? "exit 0" :
+             dt >= timeout ? "killed at the $(timeout) s time limit" :
+             code == 137 ? "killed, probably at the $(r["memory"]) memory limit" : "exit $code"
     return "[$status, $(round(dt; digits=1)) s wall time]\n$out", code != 0
 end
 
 "Start the allowlisting proxy and its internal network if they are not running."
 function ensure_proxy(cfg)
-    success(`podman network exists $NETWORK`) || run(`podman network create --internal $NETWORK`)
+    # No DNS on the internal network: containers there resolve nothing and reach only the proxy's address.
+    if success(`podman network exists $NETWORK`) &&
+       strip(readchomp(`podman network inspect $NETWORK --format '{{.DNSEnabled}}'`)) == "true"
+        run(ignorestatus(`podman rm -f $PROXY_NAME`))
+        run(`podman network rm $NETWORK`)
+    end
+    success(`podman network exists $NETWORK`) ||
+        run(`podman network create --internal --disable-dns --subnet=$NETWORK_SUBNET $NETWORK`)
     state = strip(read(pipeline(ignorestatus(`podman container inspect -f '{{.State.Running}}' $PROXY_NAME`); stderr=devnull), String))
     state == "true" && return
     run(ignorestatus(`podman rm -f $PROXY_NAME`))
-    run(`podman run -d --name $PROXY_NAME --network=podman --network=$NETWORK --userns=nomap --cap-drop=all
+    dns = ["--dns=$s" for s in upstream_dns()]
+    run(`podman run -d --name $PROXY_NAME --network=podman --network=$NETWORK:ip=$PROXY_IP $dns --userns=nomap --cap-drop=all
          --security-opt=no-new-privileges --read-only --tmpfs=/tmp --restart=always $(cfg["runner"]["proxy_image"])`)
+end
+
+"The host's upstream DNS servers: the internal network's resolver does not answer for outside names."
+function upstream_dns()
+    for f in ("/run/systemd/resolve/resolv.conf", "/etc/resolv.conf")
+        isfile(f) || continue
+        servers = [m.captures[1] for m in eachmatch(r"^nameserver\s+(\S+)"m, read(f, String))]
+        filter!(s -> !startswith(s, "127."), servers)
+        isempty(servers) || return servers
+    end
+    return ["1.1.1.1"]
 end
 
 "Update the shared depot: General registry, the tools environment and each repo's default-branch dependencies."
@@ -153,7 +186,7 @@ function refresh_depot(cfg; log=println)
     ensure_proxy(cfg)
     r = cfg["runner"]
     shared = shared_depot(cfg)
-    run(`chmod -R a+rwX $shared`)
+    chmod(shared, 0o777)
     tools = r["gpu"] ? ["BenchmarkTools", "Chairmarks", "CUDA", "cuDNN"] : ["BenchmarkTools", "Chairmarks"]
     mounts = ["-v", "$shared:/depot/shared:rw"]
     repos = String[]
@@ -180,7 +213,12 @@ function refresh_depot(cfg; log=println)
         end
         Pkg.activate("tools"; shared=true); Pkg.precompile()
         """
-    out, code, dt = capture(`podman run $(sandbox_flags("air-refresh")) --network=$NETWORK
+    # Separate top-level statements, so CUDA's methods are visible once it is loaded.
+    r["gpu"] && (script *= """
+        using CUDA
+        CUDA.functional() ? CUDA.precompile_runtime() : @warn "CUDA is not functional in the refresh container"
+        """)
+    out, code, dt = capture(`podman run $(sandbox_flags("air-refresh"; gpu=r["gpu"])) --network=$NETWORK
                              -e HTTPS_PROXY=$PROXY_URL -e HTTP_PROXY=$PROXY_URL -e JULIA_PKG_SERVER=$(r["julia_pkg_server"])
                              -e JULIA_DEPOT_PATH=/depot/shared: -e HOME=/tmp $mounts --cpus=$(r["cpus"]) --memory=$(r["memory"])
                              $(r["runner_image"]) julia --startup-file=no -e $script`; limit=8000)

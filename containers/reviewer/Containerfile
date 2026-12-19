@@ -1,11 +1,12 @@
 # The reviewer: Claude Code and nothing else. It gets the read-only checkout, the
-# prompt files and the Claude token (as a Podman secret), but no shell tool.
+# prompt files, the Claude token (as a Podman secret) and the socket of the `run` tool,
+# but no shell tool. socat bridges that socket to Claude's stdio MCP transport.
 FROM docker.io/library/debian:trixie-slim
 
 ARG CLAUDE_VERSION=2.1.353
 
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates curl ripgrep \
+ && apt-get install -y --no-install-recommends ca-certificates curl ripgrep socat \
  && rm -rf /var/lib/apt/lists/* \
  && useradd --create-home --uid 1000 agent
 

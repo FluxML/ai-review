@@ -1,6 +1,6 @@
 module AIReview
 
-using Base64, Dates, Random, TOML
+using Base64, Dates, Random, Sockets, TOML
 using HTTP, JSON
 
 include("config.jl")
@@ -149,7 +149,7 @@ function process_job!(cfg, gh, st, job::Job; log=logline, keep=false)
         if ctx.can_run && cfg["runner"]["mode"] == "podman"
             ok, out = install_deps(cfg, workdir; log)
             if ok
-                broker = start_broker(args -> run_code(cfg, workdir, args; log))
+                broker = start_socket_broker(args -> run_code(cfg, workdir, args; log), joinpath(workdir, "run.sock"))
             else
                 log("dependency install failed for $key:\n$(last(out, 3000))")
                 open(joinpath(workdir, "input", "prompt.md"), "a") do io

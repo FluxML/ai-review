@@ -44,6 +44,8 @@ function reviewer_cmd(cfg, args; workdir=nothing, timeout_s=1800)
     if workdir !== nothing
         append!(flags, ["-v", "$(joinpath(workdir, "repo")):$WORK/repo:ro",
                         "-v", "$(joinpath(workdir, "input")):$WORK/input:ro", "-w", WORK])
+        sock = joinpath(workdir, "run.sock")
+        ispath(sock) && append!(flags, ["-v", "$sock:$SOCKET_IN_CONTAINER"])
     end
     return `podman run $flags $(r["reviewer_image"]) claude $args`
 end
