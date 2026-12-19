@@ -1,4 +1,5 @@
-const COMMENT_MARKER = "<!-- ai-review -->"
+# Every comment starts with a marker: `marker()` in coordination.jl adds what it covers.
+const COMMENT_MARKER = "<!-- ai-review"
 const MAX_COMMENT = 15000
 const ALLOWED_HOSTS = r"^(?:[a-z0-9-]+\.)*(?:github\.com|githubusercontent\.com|julialang\.org|fluxml\.ai|juliahub\.com)$"i
 
@@ -64,10 +65,10 @@ end
 
 const SEVERITY_ORDER = Dict("blocker" => 1, "major" => 2, "minor" => 3, "nit" => 4)
 
-function render_review(out::AbstractDict, ctx; model_name)
+function render_review(out::AbstractDict, ctx; model_name, marker="<!-- ai-review -->")
     job = ctx.job
     io = IOBuffer()
-    println(io, COMMENT_MARKER)
+    println(io, marker)
     println(io, banner("review"))
     risk = get(out, "risk", "unknown")
     println(io, "### AI review · risk: **$(sanitize(risk))** · commit `$(first(job.sha, 7))`\n")
@@ -104,10 +105,10 @@ function render_review(out::AbstractDict, ctx; model_name)
     return capped(String(take!(io)))
 end
 
-function render_triage(out::AbstractDict, ctx; model_name)
+function render_triage(out::AbstractDict, ctx; model_name, marker="<!-- ai-review -->")
     job = ctx.job
     io = IOBuffer()
-    println(io, COMMENT_MARKER)
+    println(io, marker)
     println(io, banner("triage"))
     println(io, "### AI triage · $(sanitize(get(out, "kind", "issue")))\n")
     println(io, sanitize(get(out, "summary", "")), "\n")

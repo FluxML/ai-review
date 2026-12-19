@@ -16,6 +16,11 @@ const DEFAULTS = Dict{String,Any}(
         "poll_minutes" => 10,
         "max_jobs_per_poll" => 3,
     ),
+    "coordination" => Dict{String,Any}(
+        "registry_repo" => "FluxML/ai-review",
+        "registry_path" => "instances.toml",
+        "delay_minutes" => 20,
+    ),
     "selection" => Dict{String,Any}(
         "quiet_minutes" => 30,
         "max_reviews_per_pr" => 10,

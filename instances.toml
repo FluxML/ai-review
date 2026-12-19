@@ -1,0 +1,8 @@
+# Maintainers who run an ai-review instance, with their own subscription and account.
+# Comments with the ai-review marker count as reviews only when one of these accounts posts
+# them, and each PR or issue goes first to one of these instances (see the README).
+# To join, add yourself in a pull request.
+
+[[instance]]
+login = "CarloLucibello"
+repos = ["Flux.jl", "NNlib.jl", "Zygote.jl", "Optimisers.jl"]

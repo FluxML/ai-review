@@ -29,6 +29,24 @@ A Julia service polls GitHub every 10 minutes; nothing calls into the host.
 - **Rules**: package-specific review rules belong in that package's `AGENTS.md`, which the
   bot reads from the base branch.
 
+## Several maintainers
+
+Any maintainer can run an instance with their own subscription, posting under their own
+account. Instances share no server and no credentials; they coordinate through GitHub, so
+that each PR state is reviewed and each issue triaged once:
+
+- `instances.toml` lists the instances. Add yourself to it in a pull request.
+- Every comment carries a hidden marker naming the instance, the commit it reviewed and how
+  many reviews that instance has posted on the PR. Only markers from listed accounts count,
+  so nobody can block a review by posting a fake one.
+- For each PR or issue, every instance computes the same order of the instances that cover
+  the repo. The first one goes after the quiet period, and each next one waits 20 minutes
+  longer. The others take over only if it is down or out of budget, and a PR stays with one
+  instance, so its comment is updated in place.
+- An instance skips a PR state another instance has reviewed and an issue it has triaged,
+  and counts their reviews towards the cap and the wait between reviews. It checks again
+  before starting and before posting.
+
 ## Safety
 
 The agent never has a shell next to the token, and nothing it writes is posted unchecked.
