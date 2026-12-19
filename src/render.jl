@@ -53,7 +53,9 @@ function filelink(repo, sha, file, line)
     return "[`$file`]($url)"
 end
 
-footer(model_name) = "\n---\n<sub>Automated, advisory review: it never approves or merges. Add the `no-ai` label to turn it off here.</sub>\n\n🧔‍♂️🤖  Assisted by $model_name\n"
+banner(what) = "> 🤖 AI-generated $what, not checked by a human: possibly helpful, possibly wrong.\n"
+
+footer(model_name) = "\n---\n<sub>Add the `no-ai` label to stop these comments here.</sub>\n\n🧔‍♂️🤖  Assisted by $model_name\n"
 
 function capped(body)
     length(body) <= MAX_COMMENT && return body
@@ -66,6 +68,7 @@ function render_review(out::AbstractDict, ctx; model_name)
     job = ctx.job
     io = IOBuffer()
     println(io, COMMENT_MARKER)
+    println(io, banner("review"))
     risk = get(out, "risk", "unknown")
     println(io, "### AI review · risk: **$(sanitize(risk))** · commit `$(first(job.sha, 7))`\n")
     println(io, sanitize(get(out, "summary", "")), "\n")
@@ -105,6 +108,7 @@ function render_triage(out::AbstractDict, ctx; model_name)
     job = ctx.job
     io = IOBuffer()
     println(io, COMMENT_MARKER)
+    println(io, banner("triage"))
     println(io, "### AI triage · $(sanitize(get(out, "kind", "issue")))\n")
     println(io, sanitize(get(out, "summary", "")), "\n")
     dups = get(out, "duplicates", Any[])

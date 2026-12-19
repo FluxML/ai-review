@@ -5,7 +5,8 @@ const DEFAULTS = Dict{String,Any}(
         "app_id" => 0,
         "installation_id" => 0,
         "private_key" => "~/.config/ai-review/app.pem",
-        "bot_login" => "",
+        "post_as" => "user",
+        "token_file" => "~/.config/ai-review/github-token",
     ),
     "mode" => Dict{String,Any}(
         "post" => false,

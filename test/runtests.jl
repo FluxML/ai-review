@@ -213,9 +213,17 @@ end
 @testset "posting identity" begin
     tokgh = AIReview.GitHub("https://api.github.com", "FluxML", 0, 0, "", "personal-token", typemax(DateTime))
     appgh = AIReview.GitHub("https://api.github.com", "FluxML", 12345, 678, "/nonexistent.pem", "", DateTime(0))
-    posting = AIReview.load_config(Dict{String,Any}("mode" => Dict{String,Any}("post" => true)))
-    shadow = AIReview.load_config(Dict{String,Any}())
-    @test_throws ErrorException AIReview.check_posting_identity(posting, tokgh)
-    @test AIReview.check_posting_identity(posting, appgh) === false
-    @test AIReview.check_posting_identity(shadow, tokgh) === false
+    conf(post, who) = AIReview.load_config(Dict{String,Any}("mode" => Dict{String,Any}("post" => post),
+                                                            "github" => Dict{String,Any}("post_as" => who)))
+    @test_throws ErrorException AIReview.check_posting_identity(conf(true, "app"), tokgh)
+    @test AIReview.check_posting_identity(conf(true, "app"), appgh) === false
+    @test AIReview.check_posting_identity(conf(true, "user"), tokgh) === false
+    @test_throws ErrorException AIReview.check_posting_identity(conf(true, "bot"), tokgh)
+    @test AIReview.check_posting_identity(conf(false, "app"), tokgh) === false
+    @test AIReview.load_config(Dict{String,Any}())["github"]["post_as"] == "user"
+end
+
+@testset "banner" begin
+    @test startswith(AIReview.banner("review"), "> 🤖 AI-generated review, not checked by a human")
+    @test occursin("Assisted by Claude Sonnet 5.5", AIReview.footer("Claude Sonnet 5.5"))
 end

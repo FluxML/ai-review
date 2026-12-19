@@ -79,10 +79,34 @@ end
 
 shadow_ref(body, repo) = replace(body, r"(?<![\w/])#(\d+)" => SubstitutionString("$repo#\\1"))
 
-"Public comments go out only as the GitHub App, never with a personal token."
+"Comments go out as the account `github.post_as` names: the GitHub App, or the maintainer's own."
 function check_posting_identity(cfg, gh)
-    cfg["mode"]["post"] && gh.app_id == 0 &&
-        error("mode.post = true needs the GitHub App (github.app_id); refusing to post with a personal token")
+    cfg["mode"]["post"] || return false
+    who = get(cfg["github"], "post_as", "app")
+    who in ("app", "user") || error("github.post_as must be \"app\" or \"user\", not $(repr(who))")
+    who == "app" && gh.app_id == 0 &&
+        error("github.post_as = \"app\" needs the GitHub App (github.app_id); refusing to post with a personal token")
+    return false
+end
+
+"Post as the maintainer without subscribing them to every thread the bot comments on."
+function keeping_subscription(f, cfg, gh, job; log)
+    gh.app_id == 0 && cfg["mode"]["post"] || return f()
+    node = get(job.item, "node_id", nothing)
+    prior = node === nothing ? nothing : try
+        thread_subscription(gh, node)
+    catch e
+        log("could not read the thread subscription: " * sprint(showerror, e)); nothing
+    end
+    result = f()
+    if prior in ("UNSUBSCRIBED", "IGNORED")
+        try
+            set_thread_subscription!(gh, node, prior)
+        catch e
+            log("could not restore the thread subscription: " * sprint(showerror, e))
+        end
+    end
+    return result
 end
 
 "The shadow repo receives issues under the maintainer's own name, so it must be private."
@@ -91,34 +115,43 @@ function check_shadow_repo(sgh, srepo)
         error("mode.shadow_repo = $srepo is not a private repository; refusing to post shadow reviews there")
 end
 
-function publish!(cfg, gh, st, ctx, body, labels, entry)
+function publish!(cfg, gh, st, ctx, body, labels, entry; log=logline)
+    cfg["mode"]["post"] && return keeping_subscription(() -> post!(cfg, gh, st, ctx, body, labels), cfg, gh, ctx.job; log)
+    return write_shadow!(cfg, ctx, body, labels, entry)
+end
+
+function post!(cfg, gh, st, ctx, body, labels)
     job = ctx.job
     key = "$(job.repo)#$(job.number)"
-    if cfg["mode"]["post"]
-        check_posting_identity(cfg, gh)
-        if job.kind == :pr
-            cid = get(st.data["prs"][key], "comment_id", nothing)
-            r = cid === nothing ? nothing :
-                ghrequest(gh, "PATCH", "/repos/$(job.repo)/issues/comments/$cid"; body=Dict("body" => body), allow=(404,))
-            if r === nothing || r.status == 404
-                c = ghpost(gh, "/repos/$(job.repo)/issues/$(job.number)/comments", Dict("body" => body))
-                st.data["prs"][key]["comment_id"] = c["id"]
-                return c["html_url"]
-            end
-            return ghjson(r)["html_url"]
-        else
+    check_posting_identity(cfg, gh)
+    if job.kind == :pr
+        cid = get(st.data["prs"][key], "comment_id", nothing)
+        r = cid === nothing ? nothing :
+            ghrequest(gh, "PATCH", "/repos/$(job.repo)/issues/comments/$cid"; body=Dict("body" => body), allow=(404,))
+        if r === nothing || r.status == 404
             c = ghpost(gh, "/repos/$(job.repo)/issues/$(job.number)/comments", Dict("body" => body))
-            isempty(labels) || ghpost(gh, "/repos/$(job.repo)/issues/$(job.number)/labels", Dict("labels" => labels))
+            st.data["prs"][key]["comment_id"] = c["id"]
             return c["html_url"]
         end
+        return ghjson(r)["html_url"]
+    else
+        c = ghpost(gh, "/repos/$(job.repo)/issues/$(job.number)/comments", Dict("body" => body))
+        isempty(labels) || ghpost(gh, "/repos/$(job.repo)/issues/$(job.number)/labels", Dict("labels" => labels))
+        return c["html_url"]
     end
+end
+
+function write_shadow!(cfg, ctx, body, labels, entry)
+    job = ctx.job
+    key = "$(job.repo)#$(job.number)"
     dir = mkpath(joinpath(state_dir(cfg), "shadow", replace(job.repo, '/' => "__")))
     name = "$(job.kind)-$(job.number)-$(job.kind == :pr ? first(job.sha, 7) : Dates.format(now(UTC), "yyyymmddHHMM"))"
     write(joinpath(dir, name * ".md"), body)
     write(joinpath(dir, name * ".json"), JSON.json(entry; pretty=true))
     srepo = cfg["mode"]["shadow_repo"]
     isempty(srepo) && return joinpath(dir, name * ".md")
-    sgh = GitHub(Dict{String,Any}("github" => Dict{String,Any}("org" => "", "app_id" => 0)))
+    sgh = GitHub(Dict{String,Any}("github" => Dict{String,Any}("org" => "", "app_id" => 0, "post_as" => "user",
+                                                               "token_file" => cfg["github"]["token_file"])))
     check_shadow_repo(sgh, srepo)
     title = "[$(job.kind == :pr ? "review" : "triage")] $key · $(entry["model_name"])" *
             (job.kind == :pr ? " · risk $(get(entry["output"], "risk", "?"))" : "")
@@ -203,7 +236,7 @@ function process_job!(cfg, gh, st, job::Job; log=logline, keep=false)
                                  "cost_usd" => res.cost_usd, "turns" => res.turns, "route_reasons" => reasons,
                                  "runs" => broker === nothing ? 0 : length(broker.calls), "output" => res.output,
                                  "shadow" => !cfg["mode"]["post"], "log" => res.log)
-        entry["url"] = publish!(cfg, gh, st, ctx, body, labels, entry)
+        entry["url"] = publish!(cfg, gh, st, ctx, body, labels, entry; log)
         delete!(entry, "output")
         job.kind == :pr ? push!(st.data["prs"][key]["reviews"], entry) : (st.data["issues"][key] = entry)
         record_action!(st; kind=string(job.kind), repo=job.repo, number=job.number, author=job.author,
@@ -240,7 +273,9 @@ end
 
 function serve(cfg; log=logline)
     check_posting_identity(cfg, GitHub(cfg))
-    log("ai-review started: $(join(cfg["github"]["repos"], ", ")); posting $(cfg["mode"]["post"] ? "on" : "off (shadow)")")
+    cfg["mode"]["post"] && get(cfg["github"], "post_as", "app") == "user" && !uses_token_file(cfg) &&
+        log("WARNING: posting with the gh CLI's token, which can push code; a fine-grained token in github.token_file is safer")
+    log("ai-review started: $(join(cfg["github"]["repos"], ", ")); posting $(cfg["mode"]["post"] ? "on, as the $(cfg["github"]["post_as"] == "app" ? "GitHub App" : "maintainer's account")" : "off (shadow)")")
     while true
         try
             poll_once(cfg; log)

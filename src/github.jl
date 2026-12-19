@@ -18,13 +18,35 @@ Base.showerror(io::IO, e::GitHubError) = print(io, "GitHub $(e.method) $(e.url) 
 
 function GitHub(cfg::AbstractDict; api="https://api.github.com")
     g = cfg["github"]
-    if g["app_id"] != 0
+    if get(g, "post_as", "app") == "app" && g["app_id"] != 0
         return GitHub(api, g["org"], g["app_id"], g["installation_id"], expandpath(g["private_key"]), "", DateTime(0))
     end
-    tok = get(ENV, "GITHUB_TOKEN", "")
-    isempty(tok) && (tok = strip(read(`gh auth token`, String)))
-    return GitHub(api, g["org"], 0, 0, "", tok, typemax(DateTime))
+    return GitHub(api, g["org"], 0, 0, "", personal_token(g), typemax(DateTime))
 end
+
+"The maintainer's token: the dedicated token file if present, else \$GITHUB_TOKEN, else the gh CLI's."
+function personal_token(g)
+    f = expandpath(get(g, "token_file", ""))
+    !isempty(f) && isfile(f) && return strip(read(f, String))
+    tok = get(ENV, "GITHUB_TOKEN", "")
+    isempty(tok) ? strip(read(`gh auth token`, String)) : tok
+end
+
+uses_token_file(cfg) = (f = expandpath(get(cfg["github"], "token_file", ""));
+                        !isempty(f) && isfile(f))
+
+function ghgraphql(gh::GitHub, query, variables=Dict{String,Any}())
+    r = ghjson(ghrequest(gh, "POST", "/graphql"; body=Dict("query" => query, "variables" => variables)))
+    haskey(r, "errors") && error("GraphQL: " * JSON.json(r["errors"]))
+    return r["data"]
+end
+
+const SUBSCRIPTION_QUERY = "query(\$id: ID!) { node(id: \$id) { ... on Subscribable { viewerSubscription } } }"
+const SUBSCRIPTION_MUTATION = "mutation(\$id: ID!, \$state: SubscriptionState!) { updateSubscription(input: {subscribableId: \$id, state: \$state}) { subscribable { viewerSubscription } } }"
+
+thread_subscription(gh, node_id) = ghgraphql(gh, SUBSCRIPTION_QUERY, Dict("id" => node_id))["node"]["viewerSubscription"]
+set_thread_subscription!(gh, node_id, state) =
+    ghgraphql(gh, SUBSCRIPTION_MUTATION, Dict("id" => node_id, "state" => state))
 
 b64url(x) = replace(base64encode(x), '+' => '-', '/' => '_', '=' => "")
 

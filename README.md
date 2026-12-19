@@ -1,8 +1,10 @@
 # ai-review
 
 Automated, advisory review of pull requests and triage of new issues in the FluxML
-organization, run from a maintainer's machine with Claude Code. It comments; it never
-approves, merges, pushes or closes.
+organization, run from a maintainer's machine with their Claude subscription. It comments;
+it never approves, merges, pushes or closes. Comments go out under the maintainer's own
+account (or a GitHub App), and each starts with a banner saying it is AI-generated and was
+not checked by a human.
 
 ## How it works
 
@@ -42,8 +44,11 @@ The agent never has a shell next to the token, and nothing it writes is posted u
 - The agent returns JSON; the poller writes the comment, removes @mentions, images, HTML and
   links outside GitHub and Julia sites, and refuses to post anything containing a
   credential-shaped string.
-- The GitHub App has contents and actions read, pull requests and issues write. Nothing
-  secret is stored on GitHub.
+- Posting as the maintainer uses a fine-grained token that can only read code and CI
+  results and write comments and labels on the reviewed repos; the agent never sees it. The
+  bot restores the maintainer's subscription to each thread after commenting, so their
+  notifications don't change. Posting as the App needs the same permissions on the App.
+  Nothing secret is stored on GitHub.
 
 ## Setup on the host
 
@@ -61,6 +66,13 @@ bin/ai-review review FluxML/Flux.jl#1234          # one shadow review, to check 
 cp systemd/* ~/.config/systemd/user/ && systemctl --user daemon-reload
 systemctl --user enable --now ai-review.service ai-review-refresh.timer
 ```
+
+To post as yourself, create a fine-grained token at
+https://github.com/settings/personal-access-tokens/new: resource owner FluxML, only the
+reviewed repositories, permissions **Issues** and **Pull requests** read and write,
+**Contents**, **Actions**, **Checks** and **Commit statuses** read-only. Save it with
+`(umask 077; cat > ~/.config/ai-review/github-token)`, paste, Ctrl-D. The organization must
+allow fine-grained tokens (organization settings, Personal access tokens).
 
 For GPU runs: `sudo nvidia-ctk cdi generate --output=/etc/cdi/nvidia.yaml`.
 

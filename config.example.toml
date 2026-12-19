@@ -3,8 +3,12 @@
 [github]
 org = "FluxML"
 repos = ["Flux.jl", "NNlib.jl", "Zygote.jl", "Optimisers.jl"]
-# The fluxml-reviewer GitHub App. With app_id = 0 the bot uses $GITHUB_TOKEN or `gh auth token`
-# (fine for shadow mode, which only reads).
+# Who posts: "user" posts as you, with a banner saying the comment is AI-generated and not
+# checked by a human; "app" posts as the GitHub App below.
+post_as = "user"
+# Your token for "user": a fine-grained token (see the README). If the file is missing, the
+# bot falls back to $GITHUB_TOKEN, then to `gh auth token`, which can push code.
+token_file = "~/.config/ai-review/github-token"
 app_id = 0
 installation_id = 0            # 0: looked up from the org
 private_key = "~/.config/ai-review/app.pem"
