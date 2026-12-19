@@ -21,6 +21,12 @@ const DEFAULTS = Dict{String,Any}(
         "registry_path" => "instances.toml",
         "delay_minutes" => 20,
     ),
+    "feedback" => Dict{String,Any}(
+        "repo" => "FluxML/ai-review",
+        "command" => "/ai-review feedback",
+        "label" => "review-feedback",
+        "from" => String[],
+    ),
     "selection" => Dict{String,Any}(
         "quiet_minutes" => 30,
         "max_reviews_per_pr" => 10,

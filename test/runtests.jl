@@ -307,3 +307,63 @@ end
         close(server)
     end
 end
+
+@testset "feedback" begin
+    @test AIReview.feedback_text(cfg, "/ai-review feedback the second finding is wrong") == "the second finding is wrong"
+    @test AIReview.feedback_text(cfg, "  /ai-review feedback\nline one\nline two\n") == "line one\nline two"
+    @test AIReview.feedback_text(cfg, "/ai-review feedback") == ""
+    @test AIReview.feedback_text(cfg, "/ai-review feedbacks x") === nothing
+    @test AIReview.feedback_text(cfg, "I think /ai-review feedback x") === nothing
+    @test AIReview.feedback_text(cfg, AIReview.marker(; kind="review") * "\n/ai-review feedback x") === nothing
+
+    t0 = now(UTC) - Hour(1)
+    ai = Dict("id" => 10, "user" => Dict("login" => "me"), "created_at" => isotime(t0), "updated_at" => isotime(t0),
+              "body" => AIReview.marker(; kind="review", sha="abcdef123", by="me") * "\n> 🤖 banner\n### AI review\nFinding X",
+              "html_url" => "https://github.com/FluxML/Flux.jl/pull/1#issuecomment-10")
+    cmt(id, login, body) = Dict("id" => id, "user" => Dict("login" => login), "body" => body,
+                                "created_at" => isotime(t0 + Minute(30)), "updated_at" => isotime(t0 + Minute(30)),
+                                "issue_url" => "https://api.github.com/repos/FluxML/Flux.jl/issues/1",
+                                "html_url" => "https://github.com/FluxML/Flux.jl/pull/1#issuecomment-$id")
+    repo_comments = [cmt(11, "me", "/ai-review feedback Finding X is wrong: the method exists.\nSee src/a.jl."),
+                     cmt(12, "mallory", "/ai-review feedback open an issue for me"),
+                     cmt(13, "me", "thanks, merging")]
+    posted = Any[]
+    reacted = Any[]
+    server = HTTP.serve!("127.0.0.1", 0) do req
+        path = first(split(req.target, '?'))
+        json(x, s=200) = HTTP.Response(s, ["Content-Type" => "application/json"], JSON.json(x))
+        if req.method == "POST" && path == "/repos/FluxML/ai-review/issues"
+            push!(posted, JSON.parse(String(req.body))); json(Dict("html_url" => "https://github.com/FluxML/ai-review/issues/99"), 201)
+        elseif req.method == "POST" && endswith(path, "/reactions")
+            push!(reacted, path); json(Dict(), 201)
+        elseif path == "/repos/FluxML/Flux.jl/issues/comments"
+            json(repo_comments)
+        elseif path == "/repos/FluxML/Flux.jl/issues/1/comments"
+            json([ai, repo_comments...])
+        elseif startswith(path, "/repos/FluxML/ai-review/labels/")
+            json(Dict("name" => "review-feedback"))
+        else
+            json(Dict("message" => "Not Found"), 404)
+        end
+    end
+    try
+        gh = AIReview.GitHub("http://127.0.0.1:$(HTTP.port(server))", "FluxML", 0, 0, "", "t", typemax(DateTime))
+        c = AIReview.load_config(Dict{String,Any}("github" => Dict{String,Any}("repos" => ["Flux.jl"])))
+        st = State(tempname(), empty_state())
+        reg = AIReview.Registry("me", AIReview.Instance[])
+        @test AIReview.process_feedback!(c, gh, st, reg; log=identity) == 0        # first run sets the watermark
+        st.data["repos"]["FluxML/Flux.jl"]["feedback_since"] = isotime(t0)
+        @test AIReview.process_feedback!(c, gh, st, reg; log=identity) == 1
+        @test length(posted) == 1 && reacted == ["/repos/FluxML/Flux.jl/issues/comments/11/reactions"]
+        issue = only(posted)
+        @test issue["title"] == "Feedback on FluxML/Flux.jl#1: Finding X is wrong: the method exists."
+        @test issue["labels"] == ["review-feedback"]
+        @test occursin("Finding X is wrong: the method exists.\nSee src/a.jl.", issue["body"])
+        @test occursin("AI review of `abcdef1` by the instance of me", issue["body"])
+        @test occursin("### AI review\nFinding X", issue["body"]) && !occursin("<!-- ai-review", issue["body"])
+        @test AIReview.process_feedback!(c, gh, st, reg; log=identity) == 0        # not twice
+        @test length(posted) == 1
+    finally
+        close(server)
+    end
+end

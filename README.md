@@ -29,6 +29,20 @@ A Julia service polls GitHub every 10 minutes; nothing calls into the host.
 - **Rules**: package-specific review rules belong in that package's `AGENTS.md`, which the
   bot reads from the base branch.
 
+## Feedback on a review
+
+When a review or triage gets something wrong, reply on the PR or issue with a comment that
+starts with the command:
+
+```
+/ai-review feedback The second finding is wrong: `foo` is defined in src/bar.jl.
+```
+
+The bot opens an issue here, labelled `review-feedback`, with your text and the AI comment as
+it was, and reacts 🚀 to your comment. The issue's link to the thread also shows up in the
+thread's timeline. Only the instance owner's comments count, since the bot posts under their
+account (when it posts as the App, list the maintainers in `feedback.from`).
+
 ## Several maintainers
 
 Any maintainer can run an instance with their own subscription, posting under their own
@@ -88,8 +102,9 @@ systemctl --user enable --now ai-review.service ai-review-refresh.timer
 
 To post as yourself, create a fine-grained token at
 https://github.com/settings/personal-access-tokens/new: resource owner FluxML, only the
-reviewed repositories, permissions **Issues** and **Pull requests** read and write,
-**Contents**, **Actions**, **Checks** and **Commit statuses** read-only. Save it with
+reviewed repositories plus FluxML/ai-review (for feedback issues), permissions **Issues**
+and **Pull requests** read and write, **Contents**, **Actions**, **Checks** and **Commit
+statuses** read-only. Save it with
 `(umask 077; cat > ~/.config/ai-review/github-token)`, paste, Ctrl-D. The organization must
 allow fine-grained tokens (organization settings, Personal access tokens).
 
