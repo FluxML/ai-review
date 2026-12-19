@@ -79,10 +79,23 @@ end
 
 shadow_ref(body, repo) = replace(body, r"(?<![\w/])#(\d+)" => SubstitutionString("$repo#\\1"))
 
+"Public comments go out only as the GitHub App, never with a personal token."
+function check_posting_identity(cfg, gh)
+    cfg["mode"]["post"] && gh.app_id == 0 &&
+        error("mode.post = true needs the GitHub App (github.app_id); refusing to post with a personal token")
+end
+
+"The shadow repo receives issues under the maintainer's own name, so it must be private."
+function check_shadow_repo(sgh, srepo)
+    get(ghget(sgh, "/repos/$srepo"), "private", false) === true ||
+        error("mode.shadow_repo = $srepo is not a private repository; refusing to post shadow reviews there")
+end
+
 function publish!(cfg, gh, st, ctx, body, labels, entry)
     job = ctx.job
     key = "$(job.repo)#$(job.number)"
     if cfg["mode"]["post"]
+        check_posting_identity(cfg, gh)
         if job.kind == :pr
             cid = get(st.data["prs"][key], "comment_id", nothing)
             r = cid === nothing ? nothing :
@@ -106,6 +119,7 @@ function publish!(cfg, gh, st, ctx, body, labels, entry)
     srepo = cfg["mode"]["shadow_repo"]
     isempty(srepo) && return joinpath(dir, name * ".md")
     sgh = GitHub(Dict{String,Any}("github" => Dict{String,Any}("org" => "", "app_id" => 0)))
+    check_shadow_repo(sgh, srepo)
     title = "[$(job.kind == :pr ? "review" : "triage")] $key · $(entry["model_name"])" *
             (job.kind == :pr ? " · risk $(get(entry["output"], "risk", "?"))" : "")
     head = "Shadow $(job.kind == :pr ? "review" : "triage") of https://github.com/$(job.repo)/$(job.kind == :pr ? "pull" : "issues")/$(job.number)" *
@@ -225,6 +239,7 @@ function poll_once(cfg; log=logline)
 end
 
 function serve(cfg; log=logline)
+    check_posting_identity(cfg, GitHub(cfg))
     log("ai-review started: $(join(cfg["github"]["repos"], ", ")); posting $(cfg["mode"]["post"] ? "on" : "off (shadow)")")
     while true
         try

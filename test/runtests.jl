@@ -209,3 +209,13 @@ end
         @test success(pipeline(`openssl dgst -sha256 -verify $(joinpath(d, "pub.pem")) -signature $(joinpath(d, "sig")) $(joinpath(d, "in"))`; stdout=devnull))
     end
 end
+
+@testset "posting identity" begin
+    tokgh = AIReview.GitHub("https://api.github.com", "FluxML", 0, 0, "", "personal-token", typemax(DateTime))
+    appgh = AIReview.GitHub("https://api.github.com", "FluxML", 12345, 678, "/nonexistent.pem", "", DateTime(0))
+    posting = AIReview.load_config(Dict{String,Any}("mode" => Dict{String,Any}("post" => true)))
+    shadow = AIReview.load_config(Dict{String,Any}())
+    @test_throws ErrorException AIReview.check_posting_identity(posting, tokgh)
+    @test AIReview.check_posting_identity(posting, appgh) === false
+    @test AIReview.check_posting_identity(shadow, tokgh) === false
+end
