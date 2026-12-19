@@ -5,4 +5,4 @@
 
 [[instance]]
 login = "CarloLucibello"
-repos = ["Flux.jl", "NNlib.jl", "Zygote.jl", "Optimisers.jl"]
+# repos = ["Flux.jl"]   # optional: the repos this instance covers; all if omitted

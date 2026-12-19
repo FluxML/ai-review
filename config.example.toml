@@ -2,7 +2,8 @@
 
 [github]
 org = "FluxML"
-repos = ["Flux.jl", "NNlib.jl", "Zygote.jl", "Optimisers.jl"]
+repos = ["*"]                  # "*": every non-archived, non-fork repo of the org; or list names
+exclude_repos = ["ai-review"]
 # Who posts: "user" posts as you, with a banner saying the comment is AI-generated and not
 # checked by a human; "app" posts as the GitHub App below.
 post_as = "user"

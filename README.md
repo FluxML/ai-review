@@ -8,11 +8,12 @@ not checked by a human.
 
 ## How it works
 
-A Julia service polls GitHub every 10 minutes; nothing calls into the host.
+A Julia service polls GitHub every 10 minutes; nothing calls into the host. It watches every
+non-archived FluxML repository except this one.
 
 - **Pull requests**, from everyone: the bot reviews the latest state of a PR once it has
-  had no pushes for 30 minutes, never individual commits. Drafts, bots and PRs labelled
-  `no-ai` are skipped. Each PR gets one comment, updated when a later state is reviewed;
+  had no pushes for 30 minutes, never individual commits. Drafts and bots' PRs are
+  skipped. Each PR gets one comment, updated when a later state is reviewed;
   re-reviews wait 1, 2, 4, … hours after the previous one, at most a day, up to 10 per PR.
 - **Issues**: one triage comment on each new issue: possible duplicates, whether it is
   already fixed, a reproduction when allowed, where to look, missing information, labels.
@@ -21,8 +22,8 @@ A Julia service polls GitHub every 10 minutes; nothing calls into the host.
 - **Code execution**: the agent has a `run` tool that executes Julia in a throwaway
   container with the PR head or the merge base installed, for benchmarks and reproductions.
   Members' code runs straight away; outside contributors' code only after a maintainer
-  approves the commit's workflow runs (the click that releases Buildkite CI), or adds the
-  `ai-run` label to an issue.
+  approves the commit's workflow runs (the click that releases Buildkite CI). Labels to
+  switch the bot off on a thread and to allow runs on outsiders' issues are proposed in #12.
 - **Budget**: the bot keeps its estimated share under 30% of each 5-hour and weekly window
   of the subscription, and pauses when total use passes 70%. Usage comes from the
   rate-limit events in Claude Code's output; if those disappear, the bot stops.
@@ -101,10 +102,10 @@ systemctl --user enable --now ai-review.service ai-review-refresh.timer
 ```
 
 To post as yourself, create a fine-grained token at
-https://github.com/settings/personal-access-tokens/new: resource owner FluxML, only the
-reviewed repositories plus FluxML/ai-review (for feedback issues), permissions **Issues**
-and **Pull requests** read and write, **Contents**, **Actions**, **Checks** and **Commit
-statuses** read-only. Save it with
+https://github.com/settings/personal-access-tokens/new: resource owner FluxML, all
+repositories (or, if `github.repos` lists some, those plus FluxML/ai-review for feedback
+issues), permissions **Issues** and **Pull requests** read and write, **Contents**,
+**Actions**, **Checks** and **Commit statuses** read-only. Save it with
 `(umask 077; cat > ~/.config/ai-review/github-token)`, paste, Ctrl-D. The organization must
 allow fine-grained tokens (organization settings, Personal access tokens).
 

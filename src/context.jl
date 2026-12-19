@@ -56,8 +56,9 @@ function execution_permission(cfg, gh, job::Job)
     if job.kind == :pr && runs_approved(gh, job.repo, job.sha)
         return true, "A maintainer approved this commit's workflow runs."
     end
+    label = cfg["selection"]["run_label"]
     return false, "Code from outside contributors runs only after a maintainer approves the commit's workflow runs" *
-                  (job.kind == :issue ? " or adds the `$(cfg["selection"]["run_label"])` label." : ".")
+                  (job.kind == :issue && !isempty(label) ? " or adds the `$label` label." : ".")
 end
 
 function agents_md(gh, repo, ref)

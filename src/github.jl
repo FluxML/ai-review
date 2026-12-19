@@ -40,6 +40,25 @@ function whoami(gh::GitHub)
     return JSON.parse(String(HTTP.request("GET", "$(gh.api)/app", hdr).body))["slug"] * "[bot]"
 end
 
+"""
+The repos to watch: `github.repos`, where "*" stands for every non-archived, non-fork repo of
+the org, minus `github.exclude_repos`. With `active_days`, "*" keeps only repos pushed to since.
+"""
+function resolve_repos(cfg, gh; active_days=nothing)
+    g = cfg["github"]
+    names = String[]
+    for r in g["repos"]
+        r == "*" || (push!(names, r); continue)
+        for x in ghpaged(gh, "/orgs/$(g["org"])/repos"; query=Dict("type" => "all", "per_page" => "100"))
+            (x["archived"] || x["fork"] || get(x, "disabled", false)) && continue
+            active_days === nothing || parsetime(x["pushed_at"]) >= now(UTC) - Day(active_days) || continue
+            push!(names, x["name"])
+        end
+    end
+    excluded = Set(basename.(get(g, "exclude_repos", String[])))
+    return unique(filter(n -> !(basename(n) in excluded), names))
+end
+
 uses_token_file(cfg) = (f = expandpath(get(cfg["github"], "token_file", ""));
                         !isempty(f) && isfile(f))
 

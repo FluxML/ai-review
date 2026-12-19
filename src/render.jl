@@ -56,7 +56,7 @@ end
 
 banner(what) = "> 🤖 AI-generated $what, not checked by a human: possibly helpful, possibly wrong.\n"
 
-footer(model_name) = "\n---\n<sub>Add the `no-ai` label to stop these comments here.</sub>\n\n🧔‍♂️🤖  Assisted by $model_name\n"
+footer(model_name) = "\n🧔‍♂️🤖  Assisted by $model_name\n"
 
 function capped(body)
     length(body) <= MAX_COMMENT && return body

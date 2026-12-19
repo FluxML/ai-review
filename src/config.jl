@@ -1,7 +1,8 @@
 const DEFAULTS = Dict{String,Any}(
     "github" => Dict{String,Any}(
         "org" => "FluxML",
-        "repos" => String[],
+        "repos" => ["*"],
+        "exclude_repos" => ["ai-review"],
         "app_id" => 0,
         "installation_id" => 0,
         "private_key" => "~/.config/ai-review/app.pem",
@@ -33,8 +34,8 @@ const DEFAULTS = Dict{String,Any}(
         "min_hours_between_reviews" => 1.0,
         "max_hours_between_reviews" => 24.0,
         "skip_authors" => ["dependabot[bot]", "github-actions[bot]", "JuliaTagBot"],
-        "optout_label" => "no-ai",
-        "run_label" => "ai-run",
+        "optout_label" => "",   # off for now, see FluxML/ai-review#12
+        "run_label" => "",
         "outside_daily_cap" => 3,
         "max_diff_lines" => 4000,
         "review_prs" => true,
@@ -64,6 +65,7 @@ const DEFAULTS = Dict{String,Any}(
         "runner_image" => "localhost/ai-review-runner:latest",
         "proxy_image" => "localhost/ai-review-proxy:latest",
         "token_secret" => "claude_token",
+        "depot_active_days" => 90,
         "cpus" => 8,
         "cpuset" => "8-15",
         "memory" => "32g",
@@ -100,4 +102,6 @@ load_config(d::AbstractDict) = merge_defaults(DEFAULTS, d)
 
 state_dir(cfg) = mkpath(expandpath(cfg["mode"]["state_dir"]))
 cache_dir(cfg) = mkpath(expandpath(cfg["mode"]["cache_dir"]))
+with_repos(cfg, repos) = merge_defaults(cfg, Dict{String,Any}("github" => Dict{String,Any}("repos" => repos)))
+
 fullrepo(cfg, repo) = occursin('/', repo) ? repo : "$(cfg["github"]["org"])/$repo"

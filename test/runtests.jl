@@ -35,7 +35,9 @@ end
     @test pr_skip_reason(cfg, st, pr(), ps()) === nothing
     @test pr_skip_reason(cfg, st, pr(draft=true), ps()) == "draft"
     @test pr_skip_reason(cfg, st, pr(login="dependabot[bot]"), ps()) == "bot author"
-    @test pr_skip_reason(cfg, st, pr(labels=["no-ai"]), ps()) == "opted out"
+    @test pr_skip_reason(cfg, st, pr(labels=["no-ai"]), ps()) === nothing   # labels are off by default (#12)
+    labelled = AIReview.merge_defaults(cfg, Dict{String,Any}("selection" => Dict{String,Any}("optout_label" => "no-ai")))
+    @test pr_skip_reason(labelled, st, pr(labels=["no-ai"]), ps()) == "opted out"
     @test pr_skip_reason(cfg, st, pr(), ps(baseline="s1")) == "existed before the bot started"
     @test pr_skip_reason(cfg, st, pr(), ps(seen=isotime())) == "quiet period"
     @test pr_skip_reason(cfg, st, pr(), ps(reviews=[Dict("sha" => "s1", "at" => old)])) == "already reviewed"
@@ -363,6 +365,27 @@ end
         @test occursin("### AI review\nFinding X", issue["body"]) && !occursin("<!-- ai-review", issue["body"])
         @test AIReview.process_feedback!(c, gh, st, reg; log=identity) == 0        # not twice
         @test length(posted) == 1
+    finally
+        close(server)
+    end
+end
+
+@testset "repo discovery" begin
+    repo(name; archived=false, fork=false, days=1) = Dict("name" => name, "archived" => archived, "fork" => fork,
+                                                          "pushed_at" => isotime(now(UTC) - Day(days)))
+    server = HTTP.serve!("127.0.0.1", 0) do req
+        HTTP.Response(200, ["Content-Type" => "application/json"], JSON.json(
+            [repo("Flux.jl"), repo("Old.jl"; archived=true), repo("Forked.jl"; fork=true), repo("ai-review"),
+             repo("Quiet.jl"; days=400)]))
+    end
+    try
+        gh = AIReview.GitHub("http://127.0.0.1:$(HTTP.port(server))", "FluxML", 0, 0, "", "t", typemax(DateTime))
+        conf(repos) = AIReview.load_config(Dict{String,Any}("github" => Dict{String,Any}("repos" => repos)))
+        @test AIReview.resolve_repos(conf(["*"]), gh) == ["Flux.jl", "Quiet.jl"]
+        @test AIReview.resolve_repos(conf(["*"]), gh; active_days=90) == ["Flux.jl"]
+        @test AIReview.resolve_repos(conf(["NNlib.jl", "*"]), gh) == ["NNlib.jl", "Flux.jl", "Quiet.jl"]
+        @test AIReview.resolve_repos(conf(["NNlib.jl"]), gh) == ["NNlib.jl"]
+        @test AIReview.with_repos(conf(["*"]), ["A.jl"])["github"]["repos"] == ["A.jl"]
     finally
         close(server)
     end

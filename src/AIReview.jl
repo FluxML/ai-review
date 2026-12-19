@@ -273,6 +273,7 @@ end
 function poll_once(cfg; log=logline)
     st = load_state(state_path(cfg))
     gh = GitHub(cfg)
+    cfg = with_repos(cfg, resolve_repos(cfg, gh))
     reg = load_registry(cfg, gh; log)
     try
         process_feedback!(cfg, gh, st, reg; log)
@@ -297,7 +298,8 @@ function serve(cfg; log=logline)
     check_posting_identity(cfg, GitHub(cfg))
     cfg["mode"]["post"] && get(cfg["github"], "post_as", "app") == "user" && !uses_token_file(cfg) &&
         log("WARNING: posting with the gh CLI's token, which can push code; a fine-grained token in github.token_file is safer")
-    log("ai-review started: $(join(cfg["github"]["repos"], ", ")); posting $(cfg["mode"]["post"] ? "on, as the $(cfg["github"]["post_as"] == "app" ? "GitHub App" : "maintainer's account")" : "off (shadow)")")
+    repos = cfg["github"]["repos"] == ["*"] ? "all non-archived $(cfg["github"]["org"]) repos" : join(cfg["github"]["repos"], ", ")
+    log("ai-review started: $repos; posting $(cfg["mode"]["post"] ? "on, as the $(cfg["github"]["post_as"] == "app" ? "GitHub App" : "maintainer's account")" : "off (shadow)")")
     while true
         try
             poll_once(cfg; log)
@@ -365,7 +367,10 @@ function main(args=ARGS)
     cmd == "review" && return review_one(cfg, args[2]; keep="--keep" in args)
     cmd == "status" && return status(cfg; probe="--probe" in args)
     cmd == "setup" && return ensure_proxy(cfg)
-    cmd == "refresh" && return refresh_depot(cfg; log=logline)
+    if cmd == "refresh"
+        active = resolve_repos(cfg, GitHub(cfg); active_days=cfg["runner"]["depot_active_days"])
+        return refresh_depot(with_repos(cfg, active); log=logline)
+    end
     error("unknown command $cmd")
 end
 
