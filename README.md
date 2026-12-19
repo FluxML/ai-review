@@ -10,9 +10,10 @@ not checked by a human.
 
 A Julia service polls GitHub every 10 minutes; nothing calls into the host.
 
-- **Pull requests**, from everyone: one review per head commit, 15 minutes after the last
-  push. Drafts, bots and PRs labelled `no-ai` are skipped. Each PR gets one comment, updated
-  when it is reviewed again (at most 3 times).
+- **Pull requests**, from everyone: the bot reviews the latest state of a PR once it has
+  had no pushes for 30 minutes, never individual commits. Drafts, bots and PRs labelled
+  `no-ai` are skipped. Each PR gets one comment, updated when a later state is reviewed;
+  re-reviews wait 1, 2, 4, … hours after the previous one, at most a day, up to 10 per PR.
 - **Issues**: one triage comment on each new issue: possible duplicates, whether it is
   already fixed, a reproduction when allowed, where to look, missing information, labels.
 - **Models**: Sonnet by default. Opus for large diffs, sensitive paths (per-repo globs in

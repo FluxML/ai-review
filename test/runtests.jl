@@ -40,7 +40,13 @@ end
     @test pr_skip_reason(cfg, st, pr(), ps(seen=isotime())) == "quiet period"
     @test pr_skip_reason(cfg, st, pr(), ps(reviews=[Dict("sha" => "s1", "at" => old)])) == "already reviewed"
     @test pr_skip_reason(cfg, st, pr(), ps(reviews=[Dict("sha" => "s0", "at" => isotime())])) == "reviewed recently"
-    @test pr_skip_reason(cfg, st, pr(), ps(reviews=[Dict("sha" => "s$i", "at" => old) for i in 2:4])) == "review cap reached"
+    @test pr_skip_reason(cfg, st, pr(), ps(reviews=[Dict("sha" => "s$i", "at" => old) for i in 2:11])) == "review cap reached"
+    # backoff: after 2 reviews the next waits 2 h, after 3 it waits 4 h
+    @test pr_skip_reason(cfg, st, pr(), ps(reviews=[Dict("sha" => "s$i", "at" => old) for i in 2:3])) === nothing
+    @test pr_skip_reason(cfg, st, pr(), ps(reviews=[Dict("sha" => "s$i", "at" => old) for i in 2:4])) == "reviewed recently"
+    @test pr_skip_reason(cfg, st, pr(), ps(reviews=[Dict("sha" => "s9", "at" => old, "skipped" => "too large")])) === nothing
+    sel = cfg["selection"]
+    @test [AIReview.review_interval(sel, n) for n in 1:7] == [1, 2, 4, 8, 16, 24, 24]
     for i in 1:3
         AIReview.record_action!(st; kind="pr", repo="r", number=i, author="mallory", outside=true)
     end

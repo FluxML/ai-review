@@ -17,9 +17,10 @@ const DEFAULTS = Dict{String,Any}(
         "max_jobs_per_poll" => 3,
     ),
     "selection" => Dict{String,Any}(
-        "quiet_minutes" => 15,
-        "max_reviews_per_pr" => 3,
+        "quiet_minutes" => 30,
+        "max_reviews_per_pr" => 10,
         "min_hours_between_reviews" => 1.0,
+        "max_hours_between_reviews" => 24.0,
         "skip_authors" => ["dependabot[bot]", "github-actions[bot]", "JuliaTagBot"],
         "optout_label" => "no-ai",
         "run_label" => "ai-run",

@@ -20,9 +20,10 @@ poll_minutes = 10
 max_jobs_per_poll = 3
 
 [selection]
-quiet_minutes = 15             # wait this long after a push or a new issue
-max_reviews_per_pr = 3
-min_hours_between_reviews = 1.0
+quiet_minutes = 30             # wait this long after a push or a new issue
+max_reviews_per_pr = 10
+min_hours_between_reviews = 1.0   # re-reviews wait 1, 2, 4, … hours after the previous one,
+max_hours_between_reviews = 24.0  # up to this
 outside_daily_cap = 3          # reviews + triages per outside author per day
 max_diff_lines = 4000
 review_prs = true

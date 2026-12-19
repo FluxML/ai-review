@@ -17,6 +17,9 @@ minutes_since(s) = 60 * hours_since(s)
 
 const ISSUE_LOOKBACK_DAYS = 7
 
+"Hours to wait after the n-th review of a PR: doubling from the minimum, up to the maximum."
+review_interval(sel, n) = min(sel["min_hours_between_reviews"] * 2.0^(n - 1), sel["max_hours_between_reviews"])
+
 function pr_skip_reason(cfg, st::State, pr, ps)
     sel = cfg["selection"]
     sha = pr["head"]["sha"]
@@ -26,8 +29,9 @@ function pr_skip_reason(cfg, st::State, pr, ps)
     sha == ps["baseline"] && return "existed before the bot started"
     any(r -> r["sha"] == sha, ps["reviews"]) && return "already reviewed"
     minutes_since(ps["seen"][sha]) < sel["quiet_minutes"] && return "quiet period"
-    length(ps["reviews"]) >= sel["max_reviews_per_pr"] && return "review cap reached"
-    if !isempty(ps["reviews"]) && hours_since(ps["reviews"][end]["at"]) < sel["min_hours_between_reviews"]
+    reviews = filter(r -> !haskey(r, "skipped"), ps["reviews"])
+    length(reviews) >= sel["max_reviews_per_pr"] && return "review cap reached"
+    if !isempty(reviews) && hours_since(reviews[end]["at"]) < review_interval(sel, length(reviews))
         return "reviewed recently"
     end
     if !is_member(pr["author_association"]) &&
