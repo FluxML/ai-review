@@ -68,10 +68,10 @@ total_pause = 0.70             # pause when all your use passes this
 usage_max_age_minutes = 20
 
 [runner]
-# Run outside contributors' PR code once its CI has run. Safe only where every outside
-# contributor's CI needs a maintainer's approval (the repo's Actions setting); most repos ask
-# it only of first-time contributors, so this is off and only members' code runs.
-trust_ci_approval = false
+# Whose code the `run` tool executes: "everyone", or "members" of the repository's
+# organization. The sandbox has no network, no tokens and no view of the host; what remains
+# is the risk of a container escape, larger on the GPU (writable root, the NVIDIA driver).
+run_code_for = "everyone"
 mode = "podman"                # "local" runs Claude directly with no code execution (development only)
 cpus = 8
 cpuset = "8-15"

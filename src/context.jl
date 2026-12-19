@@ -43,24 +43,13 @@ function ci_summary(gh, repo, sha)
     return isempty(lines) ? "No CI results yet." : join(lines, "\n")
 end
 
-"Whether a maintainer has released the workflow runs of `sha` (outside contributors' runs wait for approval)."
-function runs_approved(gh, repo, sha)
-    runs = ghget(gh, "/repos/$repo/actions/runs"; query=Dict("head_sha" => sha, "per_page" => "50"))["workflow_runs"]
-    return !isempty(runs) && all(r -> r["conclusion"] != "action_required", runs)
-end
-
+"Whether the `run` tool may execute this author's code: `runner.run_code_for` is \"everyone\" or \"members\"."
 function execution_permission(cfg, gh, job::Job)
     cfg["runner"]["mode"] == "podman" || return false, "Code execution is not set up on this host."
+    cfg["runner"]["run_code_for"] == "everyone" && return true, "Code from any author runs in the sandbox."
     is_member(job.association) && return true, "The author is a member of the repository's organization."
     cfg["selection"]["run_label"] in job.labels && return true, "A maintainer added the `$(cfg["selection"]["run_label"])` label."
-    # Off by default: most repos let returning contributors' CI start without approval.
-    if job.kind == :pr && cfg["runner"]["trust_ci_approval"] && runs_approved(gh, job.repo, job.sha)
-        return true, "A maintainer approved this commit's workflow runs."
-    end
-    label = cfg["selection"]["run_label"]
-    cfg["runner"]["trust_ci_approval"] || return false, "Code from outside contributors does not run on this host."
-    return false, "Code from outside contributors runs only after a maintainer approves the commit's workflow runs" *
-                  (job.kind == :issue && !isempty(label) ? " or adds the `$label` label." : ".")
+    return false, "Code from outside contributors does not run on this host."
 end
 
 function agents_md(gh, repo, ref)

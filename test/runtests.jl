@@ -404,6 +404,9 @@ end
     podman = AIReview.merge_defaults(cfg, Dict{String,Any}("runner" => Dict{String,Any}("mode" => "podman")))
     job(assoc) = Job(:pr, "JuliaML/MLUtils.jl", 1, "s1", "x", assoc, "t", String[], Dict{String,Any}())
     @test first(AIReview.execution_permission(podman, nothing, job("MEMBER")))
-    ok, note = AIReview.execution_permission(podman, nothing, job("CONTRIBUTOR"))   # never asks GitHub
+    @test first(AIReview.execution_permission(podman, nothing, job("FIRST_TIME_CONTRIBUTOR")))
+    members = AIReview.merge_defaults(podman, Dict{String,Any}("runner" => Dict{String,Any}("run_code_for" => "members")))
+    @test first(AIReview.execution_permission(members, nothing, job("MEMBER")))
+    ok, note = AIReview.execution_permission(members, nothing, job("CONTRIBUTOR"))
     @test !ok && occursin("does not run", note)
 end

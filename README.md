@@ -22,11 +22,9 @@ JuliaGraphs/GraphNeuralNetworks.jl.
   the config), the `breaking` label, or when Sonnet asks for a deeper look.
 - **Code execution**: the agent has a `run` tool that executes Julia in a throwaway
   container with the PR head or the merge base installed, for benchmarks and reproductions.
-  Only code by members of the repository's organization runs. Outside contributors' code
-  does not: the repos let a returning contributor's CI start without approval, so CI having
-  run proves nothing. With `runner.trust_ci_approval`, it runs once CI has, for repos set to
-  require approval for all outside contributors. Labels or commands to allow runs case by
-  case are proposed in #12.
+  Every author's code runs, on CPU and on the GPU when it is free; set
+  `runner.run_code_for = "members"` to run only code by members of the repository's
+  organization.
 - **Budget**: the bot keeps its estimated share under 30% of each 5-hour and weekly window
   of the subscription, and pauses when total use passes 70%. Usage comes from the
   rate-limit events in Claude Code's output; if those disappear, the bot stops.
@@ -76,6 +74,9 @@ The agent never has a shell next to the token, and nothing it writes is posted u
   symlinks become plain files.
 - `run` executes in a second container with no token and no network, capped in cores,
   memory and time; the reviewer reaches it through a Unix socket, not the network.
+  Anyone's PR code can run there, so the remaining risk is a container escape through a
+  kernel, Podman or NVIDIA driver bug; GPU runs are more exposed, since NVIDIA's hooks need a
+  writable root and the driver is reachable.
   Dependencies are installed beforehand through a proxy that allows only the Julia package
   servers and GitHub; the install container has no DNS and no other route out.
 - The agent returns JSON; the poller writes the comment, removes @mentions, images, HTML and
