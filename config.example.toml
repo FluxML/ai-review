@@ -25,6 +25,13 @@ registry_repo = "FluxML/ai-review"
 registry_path = "instances.toml"
 delay_minutes = 20             # how much longer each instance waits than the one before it
 
+[feedback]
+# A comment by you starting with `command` opens an issue in `repo` (see the README).
+repo = "FluxML/ai-review"
+command = "/ai-review feedback"
+label = "review-feedback"
+from = []                      # empty: the token's owner; list maintainers when posting as the App
+
 [selection]
 quiet_minutes = 30             # wait this long after a push or a new issue
 max_reviews_per_pr = 10

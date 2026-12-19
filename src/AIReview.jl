@@ -8,6 +8,7 @@ include("state.jl")
 include("github.jl")
 include("select.jl")
 include("coordination.jl")
+include("feedback.jl")
 include("routing.jl")
 include("checkout.jl")
 include("render.jl")
@@ -273,6 +274,11 @@ function poll_once(cfg; log=logline)
     st = load_state(state_path(cfg))
     gh = GitHub(cfg)
     reg = load_registry(cfg, gh; log)
+    try
+        process_feedback!(cfg, gh, st, reg; log)
+    catch e
+        log("feedback scan failed: " * sprint(showerror, e))
+    end
     jobs = select_jobs(cfg, gh, st; log, reg)
     save!(st)
     isempty(jobs) && return 0
