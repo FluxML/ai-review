@@ -1,0 +1,40 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["summary", "risk", "findings", "performance", "escalate"],
+  "properties": {
+    "summary": {"type": "string", "maxLength": 800},
+    "risk": {"type": "string", "enum": ["low", "medium", "high"]},
+    "risk_reason": {"type": "string", "maxLength": 300},
+    "findings": {
+      "type": "array",
+      "maxItems": 10,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["severity", "title", "explanation"],
+        "properties": {
+          "severity": {"type": "string", "enum": ["blocker", "major", "minor", "nit"]},
+          "file": {"type": "string"},
+          "line": {"type": "integer"},
+          "title": {"type": "string", "maxLength": 160},
+          "explanation": {"type": "string", "maxLength": 1500},
+          "suggestion": {"type": "string", "maxLength": 1500}
+        }
+      }
+    },
+    "performance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["assessment"],
+      "properties": {
+        "assessment": {"type": "string", "enum": ["not_applicable", "no_concern", "possible_regression", "measured_regression", "measured_improvement"]},
+        "details": {"type": "string", "maxLength": 1500},
+        "benchmark_script": {"type": "string", "maxLength": 4000}
+      }
+    },
+    "checks_run": {"type": "array", "maxItems": 10, "items": {"type": "string", "maxLength": 300}},
+    "escalate": {"type": "boolean"},
+    "escalate_reason": {"type": "string", "maxLength": 500}
+  }
+}

@@ -1,0 +1,300 @@
+module AIReview
+
+using Base64, Dates, Random, TOML
+using HTTP, JSON
+
+include("config.jl")
+include("state.jl")
+include("github.jl")
+include("select.jl")
+include("routing.jl")
+include("checkout.jl")
+include("render.jl")
+include("context.jl")
+include("agent.jl")
+include("budget.jl")
+include("broker.jl")
+include("runner.jl")
+
+const PROMPTS = joinpath(dirname(@__DIR__), "prompts")
+
+logline(msg) = (println(stdout, Dates.format(now(), "yyyy-mm-dd HH:MM:SS"), "  ", msg); flush(stdout))
+
+state_path(cfg) = joinpath(state_dir(cfg), "state.json")
+logs_dir(cfg) = mkpath(joinpath(state_dir(cfg), "logs", Dates.format(now(UTC), "yyyy-mm")))
+
+const SECRET_CACHE = String[]
+
+function known_secrets(cfg, gh)
+    if isempty(SECRET_CACHE)
+        for name in (cfg["runner"]["token_secret"], get(cfg["runner"], "api_key_secret", "anthropic_api_key"))
+            local_mode(cfg) && break
+            s = try
+                readchomp(pipeline(`podman secret inspect --showsecret --format '{{.SecretData}}' $name`; stderr=devnull))
+            catch
+                ""
+            end
+            isempty(s) || push!(SECRET_CACHE, s)
+        end
+        for var in ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY")
+            isempty(get(ENV, var, "")) || push!(SECRET_CACHE, ENV[var])
+        end
+    end
+    return vcat(SECRET_CACHE, isempty(gh.token) ? String[] : [gh.token])
+end
+
+function refresh_usage!(cfg, st)
+    res = probe_usage(cfg, logs_dir(cfg))
+    ledger_entry!(st, res; kind="probe", key="")
+    ok = update_usage!(st, res.limits)
+    save!(st)
+    return ok
+end
+
+function write_inputs!(cfg, ctx)
+    input = joinpath(ctx.workdir, "input")
+    kind = ctx.job.kind == :pr ? "review" : "triage"
+    system = read(joinpath(PROMPTS, "$kind-system.md"), String)
+    write(joinpath(input, "system.md"), system)
+    if local_mode(cfg)
+        w = ctx.workdir
+        write(joinpath(input, "system.local.md"), replace(system, "$WORK/" => "$w/"))
+        write(joinpath(input, "prompt.local.md"), replace(read(joinpath(input, "prompt.md"), String), "$WORK/" => "$w/"))
+    end
+    run(`chmod -R a+rX $input`)
+    return JSON.json(JSON.parse(read(joinpath(PROMPTS, "$kind-schema.json"), String)))
+end
+
+function run_review(cfg, ctx, model, schema, broker)
+    input = joinpath(ctx.workdir, "input")
+    loc = local_mode(cfg)
+    system_file = loc ? joinpath(input, "system.local.md") : "$WORK/input/system.md"
+    prompt = joinpath(input, loc ? "prompt.local.md" : "prompt.md")
+    mcp = broker === nothing ? nothing : mcp_config(broker; host=loc ? "127.0.0.1" : "host.containers.internal")
+    timeout = 60 * cfg["models"]["timeout_minutes"]
+    args = claude_args(cfg, model; schema, system_file, mcp)
+    log = joinpath(logs_dir(cfg), "$(basename(ctx.workdir))-$model.jsonl")
+    return run_claude(reviewer_cmd(cfg, args; workdir=ctx.workdir, timeout_s=timeout), prompt, log; timeout_s=timeout + 60)
+end
+
+shadow_ref(body, repo) = replace(body, r"(?<![\w/])#(\d+)" => SubstitutionString("$repo#\\1"))
+
+function publish!(cfg, gh, st, ctx, body, labels, entry)
+    job = ctx.job
+    key = "$(job.repo)#$(job.number)"
+    if cfg["mode"]["post"]
+        if job.kind == :pr
+            cid = get(st.data["prs"][key], "comment_id", nothing)
+            r = cid === nothing ? nothing :
+                ghrequest(gh, "PATCH", "/repos/$(job.repo)/issues/comments/$cid"; body=Dict("body" => body), allow=(404,))
+            if r === nothing || r.status == 404
+                c = ghpost(gh, "/repos/$(job.repo)/issues/$(job.number)/comments", Dict("body" => body))
+                st.data["prs"][key]["comment_id"] = c["id"]
+                return c["html_url"]
+            end
+            return ghjson(r)["html_url"]
+        else
+            c = ghpost(gh, "/repos/$(job.repo)/issues/$(job.number)/comments", Dict("body" => body))
+            isempty(labels) || ghpost(gh, "/repos/$(job.repo)/issues/$(job.number)/labels", Dict("labels" => labels))
+            return c["html_url"]
+        end
+    end
+    dir = mkpath(joinpath(state_dir(cfg), "shadow", replace(job.repo, '/' => "__")))
+    name = "$(job.kind)-$(job.number)-$(job.kind == :pr ? first(job.sha, 7) : Dates.format(now(UTC), "yyyymmddHHMM"))"
+    write(joinpath(dir, name * ".md"), body)
+    write(joinpath(dir, name * ".json"), JSON.json(entry; pretty=true))
+    srepo = cfg["mode"]["shadow_repo"]
+    isempty(srepo) && return joinpath(dir, name * ".md")
+    sgh = GitHub(Dict{String,Any}("github" => Dict{String,Any}("org" => "", "app_id" => 0)))
+    title = "[$(job.kind == :pr ? "review" : "triage")] $key · $(entry["model_name"])" *
+            (job.kind == :pr ? " · risk $(get(entry["output"], "risk", "?"))" : "")
+    head = "Shadow $(job.kind == :pr ? "review" : "triage") of https://github.com/$(job.repo)/$(job.kind == :pr ? "pull" : "issues")/$(job.number)" *
+           (isempty(labels) ? "" : " · would add labels: " * join(labels, ", ")) *
+           " · cost \$$(round(entry["cost_usd"]; digits=2)), $(entry["turns"]) turns" *
+           (isempty(entry["route_reasons"]) ? "" : " · strong model: " * join(entry["route_reasons"], "; ")) * "\n\n---\n\n"
+    issue = ghpost(sgh, "/repos/$srepo/issues", Dict("title" => title, "body" => head * shadow_ref(body, job.repo)))
+    return issue["html_url"]
+end
+
+function record_failure!(st, job, msg; log)
+    key = "$(job.repo)#$(job.number)"
+    log("FAILED $key: $msg")
+    tbl = job.kind == :pr ? get!(st.data["prs"][key], "failures", Dict{String,Any}()) :
+                            get!(st.data, "issue_failures", Dict{String,Any}())
+    k = job.kind == :pr ? job.sha : key
+    tbl[k] = get(tbl, k, 0) + 1
+    if tbl[k] >= 2
+        done = Dict{String,Any}("sha" => job.sha, "at" => isotime(), "failed" => msg)
+        job.kind == :pr ? push!(st.data["prs"][key]["reviews"], done) : (st.data["issues"][key] = done)
+    end
+end
+
+"Review one PR or triage one issue: prepare, run the agent (escalating if asked), check, publish."
+function process_job!(cfg, gh, st, job::Job; log=logline, keep=false)
+    key = "$(job.repo)#$(job.number)"
+    workroot = mkpath(joinpath(cache_dir(cfg), "work"))
+    workdir = mktempdir(workroot; prefix="$(basename(job.repo))-$(job.number)-", cleanup=false)
+    chmod(workdir, 0o755)
+    broker = nothing
+    try
+        prep = job.kind == :pr ? prepare_pr(cfg, gh, job, workdir) : prepare_issue(cfg, gh, job, workdir)
+        prep === nothing && (log("skip $key: changed since it was selected"); return nothing)
+        if first(prep) === :too_big
+            log("skip $key: $(last(prep)) changed lines is above the limit")
+            push!(st.data["prs"][key]["reviews"], Dict{String,Any}("sha" => job.sha, "at" => isotime(), "skipped" => "too large"))
+            return nothing
+        end
+        ctx, _ = prep
+        schema = write_inputs!(cfg, ctx)
+        if ctx.can_run && cfg["runner"]["mode"] == "podman"
+            ok, out = install_deps(cfg, workdir; log)
+            if ok
+                broker = start_broker(args -> run_code(cfg, workdir, args; log))
+            else
+                log("dependency install failed for $key:\n$(last(out, 3000))")
+                open(joinpath(workdir, "input", "prompt.md"), "a") do io
+                    println(io, "\n## Note\n\nInstalling the dependencies failed, so the `run` tool is unavailable after all.")
+                end
+            end
+        end
+        log("$(job.kind == :pr ? "reviewing" : "triaging") $key with $(ctx.model)" *
+            (isempty(ctx.route_reasons) ? "" : " ($(join(ctx.route_reasons, "; ")))") *
+            (broker === nothing ? "" : ", code execution on"))
+        res = run_review(cfg, ctx, ctx.model, schema, broker)
+        ledger_entry!(st, res; kind=string(job.kind), key)
+        update_usage!(st, res.limits) || (res.ok && log("warning: no rate-limit event in the run"))
+        reasons = copy(ctx.route_reasons)
+        if res.ok && ctx.model == cfg["models"]["default"] && get(res.output, "escalate", false) === true
+            gate = budget_gate(cfg, st)
+            if gate.ok
+                log("escalating $key to $(cfg["models"]["strong"]): $(get(res.output, "escalate_reason", ""))")
+                res2 = run_review(cfg, ctx, cfg["models"]["strong"], schema, broker)
+                ledger_entry!(st, res2; kind=string(job.kind), key)
+                update_usage!(st, res2.limits)
+                res2.ok && (res = res2; push!(reasons, "escalated by the default model"))
+            else
+                log("not escalating $key: $(gate.reason)")
+            end
+        end
+        res.ok || (record_failure!(st, job, res.error; log); return nothing)
+        name = pretty_model(res.model_id)
+        body = job.kind == :pr ? render_review(res.output, ctx; model_name=name) : render_triage(res.output, ctx; model_name=name)
+        labels = job.kind == :issue ? valid_labels(res.output, ctx.labels_available) : String[]
+        if leaks_secret(body, known_secrets(cfg, gh)) || leaks_secret(JSON.json(res.output), known_secrets(cfg, gh))
+            log("ALERT $key: the output contains a credential-shaped string; nothing was posted. Log: $(res.log)")
+            record_failure!(st, job, "output held a secret"; log)
+            return nothing
+        end
+        entry = Dict{String,Any}("at" => isotime(), "sha" => job.sha, "model" => res.model_id, "model_name" => name,
+                                 "cost_usd" => res.cost_usd, "turns" => res.turns, "route_reasons" => reasons,
+                                 "runs" => broker === nothing ? 0 : length(broker.calls), "output" => res.output,
+                                 "shadow" => !cfg["mode"]["post"], "log" => res.log)
+        entry["url"] = publish!(cfg, gh, st, ctx, body, labels, entry)
+        delete!(entry, "output")
+        job.kind == :pr ? push!(st.data["prs"][key]["reviews"], entry) : (st.data["issues"][key] = entry)
+        record_action!(st; kind=string(job.kind), repo=job.repo, number=job.number, author=job.author,
+                       outside=!is_member(job.association))
+        log("done $key: $(entry["url"]) (\$$(round(res.cost_usd; digits=2)), $(res.turns) turns, $(entry["runs"]) runs)")
+        return entry
+    catch e
+        record_failure!(st, job, sprint(showerror, e); log)
+        log(sprint(Base.display_error, e, catch_backtrace()))
+        return nothing
+    finally
+        broker === nothing || close(broker)
+        keep || rm_sandboxed(workdir)
+        save!(st)
+    end
+end
+
+function poll_once(cfg; log=logline)
+    st = load_state(state_path(cfg))
+    gh = GitHub(cfg)
+    jobs = select_jobs(cfg, gh, st; log)
+    save!(st)
+    isempty(jobs) && return 0
+    n = 0
+    for job in jobs
+        n >= cfg["mode"]["max_jobs_per_poll"] && break
+        gate = budget_gate(cfg, st; refresh=() -> refresh_usage!(cfg, st))
+        gate.ok || (log("paused: $(gate.reason); $(length(jobs) - n) waiting"); break)
+        process_job!(cfg, gh, st, job; log)
+        n += 1
+    end
+    return n
+end
+
+function serve(cfg; log=logline)
+    log("ai-review started: $(join(cfg["github"]["repos"], ", ")); posting $(cfg["mode"]["post"] ? "on" : "off (shadow)")")
+    while true
+        try
+            poll_once(cfg; log)
+        catch e
+            log("poll failed: " * sprint(showerror, e))
+        end
+        sleep(60 * cfg["mode"]["poll_minutes"])
+    end
+end
+
+"Build a job for one PR or issue by reference, e.g. \"FluxML/Flux.jl#2902\"."
+function job_for(cfg, gh, ref)
+    m = match(r"^([\w.-]+/[\w.-]+)#(\d+)$", ref)
+    m === nothing && error("expected OWNER/REPO#NUMBER, got $ref")
+    repo, n = m.captures[1], parse(Int, m.captures[2])
+    it = ghget(gh, "/repos/$repo/issues/$n")
+    if haskey(it, "pull_request")
+        pr = ghget(gh, "/repos/$repo/pulls/$n")
+        return Job(:pr, repo, n, pr["head"]["sha"], pr["user"]["login"], pr["author_association"], pr["title"],
+                   labelnames(pr), pr)
+    end
+    return Job(:issue, repo, n, "", it["user"]["login"], it["author_association"], it["title"], labelnames(it), it)
+end
+
+"Review or triage one item now, in shadow mode, whatever the selection rules say."
+function review_one(cfg, ref; log=logline, keep=false)
+    cfg = merge_defaults(cfg, Dict{String,Any}("mode" => Dict{String,Any}("post" => false)))
+    st = load_state(state_path(cfg))
+    gh = GitHub(cfg)
+    job = job_for(cfg, gh, ref)
+    key = "$(job.repo)#$(job.number)"
+    job.kind == :pr && get!(st.data["prs"], key, Dict{String,Any}("seen" => Dict{String,Any}(), "reviews" => Any[], "baseline" => ""))
+    return process_job!(cfg, gh, st, job; log, keep)
+end
+
+function status(cfg; probe=false)
+    st = load_state(state_path(cfg))
+    probe && refresh_usage!(cfg, st)
+    u = st.data["usage"]
+    s = bot_shares(cfg, st)
+    println("usage (all of yours): ", isempty(u) ? "unknown" :
+            "5-hour $(round(Int, 100u["five_hour"]))%, week $(round(Int, 100u["seven_day"]))% (read $(u["at"]))")
+    println("bot share estimate: 5-hour $(round(100s.five_hour; digits=1))%, week $(round(100s.seven_day; digits=1))%, today $(round(100s.day; digits=1))%")
+    println("bot cost: 5 h \$$(round(bot_cost(st, 5); digits=2)), 24 h \$$(round(bot_cost(st, 24); digits=2)), 7 d \$$(round(bot_cost(st, 168); digits=2))")
+    println("utilization per dollar: 5-hour $(round(util_per_usd(cfg, st, :five_hour); sigdigits=3)), week $(round(util_per_usd(cfg, st, :seven_day); sigdigits=3))")
+    gate = budget_gate(cfg, st)
+    println("gate: ", gate.ok ? "open" : gate.reason)
+end
+
+function main(args=ARGS)
+    path = get(ENV, "AI_REVIEW_CONFIG", expandpath("~/.config/ai-review/config.toml"))
+    cmd = isempty(args) ? "help" : args[1]
+    cmd == "help" && return println("""
+        usage: ai-review COMMAND
+          serve            poll forever (what the systemd service runs)
+          poll             one polling round
+          review REF       review or triage OWNER/REPO#N now, in shadow mode (add --keep to keep the work folder)
+          status [--probe] usage and budget (--probe asks Claude for fresh numbers)
+          setup            create the internal network and start the package proxy
+          refresh          update the shared Julia depot
+        config: \$AI_REVIEW_CONFIG or ~/.config/ai-review/config.toml""")
+    cfg = load_config(path)
+    cmd == "serve" && return serve(cfg)
+    cmd == "poll" && return poll_once(cfg)
+    cmd == "review" && return review_one(cfg, args[2]; keep="--keep" in args)
+    cmd == "status" && return status(cfg; probe="--probe" in args)
+    cmd == "setup" && return ensure_proxy(cfg)
+    cmd == "refresh" && return refresh_depot(cfg; log=logline)
+    error("unknown command $cmd")
+end
+
+end

@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+set -euo pipefail
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+exec julia +release --project="$here" --startup-file=no -e 'using AIReview; AIReview.main(ARGS)' -- "$@"

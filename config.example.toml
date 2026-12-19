@@ -1,0 +1,57 @@
+# Copy to ~/.config/ai-review/config.toml on the host.
+
+[github]
+org = "FluxML"
+repos = ["Flux.jl", "NNlib.jl", "Zygote.jl", "Optimisers.jl"]
+# The fluxml-reviewer GitHub App. With app_id = 0 the bot uses $GITHUB_TOKEN or `gh auth token`
+# (fine for shadow mode, which only reads).
+app_id = 0
+installation_id = 0            # 0: looked up from the org
+private_key = "~/.config/ai-review/app.pem"
+
+[mode]
+post = false                   # false = shadow: reviews go to files (and to shadow_repo if set)
+shadow_repo = ""               # e.g. "CarloLucibello/ai-review-shadow", a private repo for grading
+poll_minutes = 10
+max_jobs_per_poll = 3
+
+[selection]
+quiet_minutes = 15             # wait this long after a push or a new issue
+max_reviews_per_pr = 3
+min_hours_between_reviews = 1.0
+outside_daily_cap = 3          # reviews + triages per outside author per day
+max_diff_lines = 4000
+review_prs = true
+triage_issues = true
+
+[models]
+default = "sonnet"
+strong = "opus"
+strong_diff_lines = 800
+strong_globs = [".github/**", "**/Project.toml"]
+strong_labels = ["breaking"]
+max_turns = 60
+timeout_minutes = 30
+
+[models.repo_strong_globs]
+"Zygote.jl" = ["src/compiler/**", "src/lib/**"]
+"NNlib.jl" = ["ext/**", "src/gemm.jl", "src/conv*.jl", "src/impl/**"]
+"Flux.jl" = ["ext/**", "src/functor.jl", "src/devices.jl"]
+"Optimisers.jl" = ["src/interface.jl", "src/destructure.jl"]
+
+[budget]
+auth = "subscription"          # or "api_key" (Podman secret anthropic_api_key, e.g. the monthly API credit)
+bot_share = 0.30               # of each 5-hour and weekly window
+total_pause = 0.70             # pause when all your use passes this
+usage_max_age_minutes = 20
+
+[runner]
+mode = "podman"                # "local" runs Claude directly with no code execution (development only)
+cpus = 8
+cpuset = "8-15"
+memory = "32g"
+run_timeout_seconds = 1200
+gpu = true
+max_load = 12.0
+gpu_max_used_mib = 2000
+julia_pkg_server = "https://pkg.julialang.org"

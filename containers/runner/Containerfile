@@ -1,0 +1,11 @@
+# The runner: Julia only. Runs PR code with no token and no network; packages come
+# from a shared depot (read-only) and a per-review depot.
+ARG JULIA_TAG=1.13
+FROM docker.io/library/julia:${JULIA_TAG}
+
+RUN useradd --create-home --uid 1000 runner
+USER runner
+ENV JULIA_DEPOT_PATH=/depot/review:/depot/shared: \
+    JULIA_LOAD_PATH=@:@tools:@stdlib \
+    JULIA_PKG_PRECOMPILE_AUTO=0
+WORKDIR /work

@@ -1,0 +1,9 @@
+[Unit]
+Description=Refresh the shared Julia depot of the FluxML AI reviewer
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/.juliaup/bin:/usr/local/bin:/usr/bin:/bin
+Environment=AI_REVIEW_CONFIG=%h/.config/ai-review/config.toml
+ExecStart=%h/ai-review/bin/ai-review refresh
+Nice=15

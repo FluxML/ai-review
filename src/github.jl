@@ -1,0 +1,106 @@
+mutable struct GitHub
+    api::String
+    org::String
+    app_id::Int
+    installation_id::Int
+    key_path::String
+    token::String
+    expires::DateTime
+end
+
+struct GitHubError <: Exception
+    status::Int
+    method::String
+    url::String
+    body::String
+end
+Base.showerror(io::IO, e::GitHubError) = print(io, "GitHub $(e.method) $(e.url) → $(e.status): ", first(e.body, 500))
+
+function GitHub(cfg::AbstractDict; api="https://api.github.com")
+    g = cfg["github"]
+    if g["app_id"] != 0
+        return GitHub(api, g["org"], g["app_id"], g["installation_id"], expandpath(g["private_key"]), "", DateTime(0))
+    end
+    tok = get(ENV, "GITHUB_TOKEN", "")
+    isempty(tok) && (tok = strip(read(`gh auth token`, String)))
+    return GitHub(api, g["org"], 0, 0, "", tok, typemax(DateTime))
+end
+
+b64url(x) = replace(base64encode(x), '+' => '-', '/' => '_', '=' => "")
+
+function app_jwt(app_id::Integer, key_path::AbstractString; t=now(UTC))
+    iat = round(Int, datetime2unix(t)) - 60
+    header = b64url(JSON.json(Dict("alg" => "RS256", "typ" => "JWT")))
+    payload = b64url(JSON.json(Dict("iat" => iat, "exp" => iat + 600, "iss" => string(app_id))))
+    input = "$header.$payload"
+    sig = read(pipeline(`openssl dgst -sha256 -sign $key_path`; stdin=IOBuffer(input)))
+    return "$input.$(b64url(sig))"
+end
+
+function token!(gh::GitHub)
+    now(UTC) < gh.expires - Minute(5) && return gh.token
+    jwt = app_jwt(gh.app_id, gh.key_path)
+    hdr = ["Authorization" => "Bearer $jwt", "Accept" => "application/vnd.github+json"]
+    if gh.installation_id == 0
+        insts = JSON.parse(String(HTTP.request("GET", "$(gh.api)/app/installations", hdr).body))
+        i = findfirst(x -> lowercase(x["account"]["login"]) == lowercase(gh.org), insts)
+        i === nothing && error("GitHub App is not installed on $(gh.org)")
+        gh.installation_id = insts[i]["id"]
+    end
+    r = HTTP.request("POST", "$(gh.api)/app/installations/$(gh.installation_id)/access_tokens", hdr)
+    j = JSON.parse(String(r.body))
+    gh.token = j["token"]
+    gh.expires = parsetime(j["expires_at"])
+    return gh.token
+end
+
+function ghrequest(gh::GitHub, method, path; query=nothing, body=nothing,
+                   accept="application/vnd.github+json", allow=())
+    url = startswith(path, "http") ? path : gh.api * path
+    hdr = ["Authorization" => "Bearer $(token!(gh))", "Accept" => accept,
+           "X-GitHub-Api-Version" => "2022-11-28", "User-Agent" => "ai-review"]
+    payload = body === nothing ? nothing : JSON.json(body)
+    payload === nothing || push!(hdr, "Content-Type" => "application/json")
+    kw = query === nothing ? (;) : (; query)
+    r = HTTP.request(method, url, hdr, payload; status_exception=false, retry_non_idempotent=false, kw...)
+    if r.status >= 400 && !(r.status in allow)
+        throw(GitHubError(r.status, method, url, String(copy(r.body))))
+    end
+    return r
+end
+
+ghjson(r) = isempty(r.body) ? nothing : tojulia(JSON.parse(String(copy(r.body))))
+ghget(gh, path; kw...) = ghjson(ghrequest(gh, "GET", path; kw...))
+ghpost(gh, path, body; kw...) = ghjson(ghrequest(gh, "POST", path; body, kw...))
+ghpatch(gh, path, body; kw...) = ghjson(ghrequest(gh, "PATCH", path; body, kw...))
+ghtext(gh, path; accept="application/vnd.github.raw+json", kw...) =
+    String(copy(ghrequest(gh, "GET", path; accept, kw...).body))
+
+function next_link(r)
+    link = HTTP.header(r, "Link")
+    m = match(r"<([^>]+)>;\s*rel=\"next\"", link)
+    return m === nothing ? nothing : m.captures[1]
+end
+
+function ghpaged(gh, path; query=nothing, max_pages=10, stop=nothing)
+    out = Any[]
+    r = ghrequest(gh, "GET", path; query)
+    for page in 1:max_pages
+        items = ghjson(r)
+        items isa AbstractDict && (items = first(v for v in values(items) if v isa AbstractVector))
+        for it in items
+            stop !== nothing && stop(it) && return out
+            push!(out, it)
+        end
+        nxt = next_link(r)
+        (nxt === nothing || page == max_pages) && break
+        r = ghrequest(gh, "GET", nxt)
+    end
+    return out
+end
+
+function get_file(gh, repo, path, ref)
+    r = ghrequest(gh, "GET", "/repos/$repo/contents/$path"; query=Dict("ref" => ref),
+                  accept="application/vnd.github.raw+json", allow=(404,))
+    return r.status == 404 ? nothing : String(copy(r.body))
+end

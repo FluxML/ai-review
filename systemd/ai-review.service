@@ -1,0 +1,17 @@
+[Unit]
+Description=FluxML AI review poller
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+Environment=PATH=%h/.juliaup/bin:/usr/local/bin:/usr/bin:/bin
+Environment=AI_REVIEW_CONFIG=%h/.config/ai-review/config.toml
+ExecStartPre=%h/ai-review/bin/ai-review setup
+ExecStart=%h/ai-review/bin/ai-review serve
+Restart=on-failure
+RestartSec=120
+Nice=10
+
+[Install]
+WantedBy=default.target

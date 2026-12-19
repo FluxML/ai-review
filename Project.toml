@@ -1,0 +1,27 @@
+name = "AIReview"
+uuid = "6b1e8a52-3f0c-4f7e-9a51-2c8d7e4b9f13"
+version = "0.1.0"
+authors = ["FluxML maintainers"]
+
+[deps]
+Base64 = "2a0f44e3-6c83-55bd-87e4-b1978d98bd5f"
+Dates = "ade2ca70-3891-5945-98fb-dc099432e06a"
+HTTP = "cd3eb016-35fb-5094-929b-558a96fad6f3"
+JSON = "682c06a0-de6a-54ab-a142-c8b1cf79cde6"
+Random = "9a3f8284-a2c9-5f02-9a11-845980a1fd5c"
+TOML = "fa267f1f-6049-4f14-aa54-33bafae1ed76"
+
+[compat]
+Base64 = "1"
+Dates = "1"
+HTTP = "2"
+JSON = "1"
+Random = "1"
+TOML = "1"
+julia = "1.10"
+
+[extras]
+Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
+
+[targets]
+test = ["Test"]

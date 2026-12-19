@@ -1,0 +1,11 @@
+# Allowlisting HTTPS proxy for the package-install step: Julia package servers and
+# GitHub only. Install containers sit on an internal network whose only way out is here.
+FROM docker.io/library/alpine:3.21
+
+RUN apk add --no-cache tinyproxy
+COPY tinyproxy.conf /etc/tinyproxy/tinyproxy.conf
+COPY filter /etc/tinyproxy/filter
+
+USER nobody
+EXPOSE 8888
+CMD ["tinyproxy", "-d", "-c", "/etc/tinyproxy/tinyproxy.conf"]

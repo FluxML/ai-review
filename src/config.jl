@@ -1,0 +1,90 @@
+const DEFAULTS = Dict{String,Any}(
+    "github" => Dict{String,Any}(
+        "org" => "FluxML",
+        "repos" => String[],
+        "app_id" => 0,
+        "installation_id" => 0,
+        "private_key" => "~/.config/ai-review/app.pem",
+        "bot_login" => "",
+    ),
+    "mode" => Dict{String,Any}(
+        "post" => false,
+        "state_dir" => "~/.local/state/ai-review",
+        "cache_dir" => "~/.cache/ai-review",
+        "shadow_repo" => "",
+        "poll_minutes" => 10,
+        "max_jobs_per_poll" => 3,
+    ),
+    "selection" => Dict{String,Any}(
+        "quiet_minutes" => 15,
+        "max_reviews_per_pr" => 3,
+        "min_hours_between_reviews" => 1.0,
+        "skip_authors" => ["dependabot[bot]", "github-actions[bot]", "JuliaTagBot"],
+        "optout_label" => "no-ai",
+        "run_label" => "ai-run",
+        "outside_daily_cap" => 3,
+        "max_diff_lines" => 4000,
+        "review_prs" => true,
+        "triage_issues" => true,
+    ),
+    "models" => Dict{String,Any}(
+        "default" => "sonnet",
+        "strong" => "opus",
+        "strong_diff_lines" => 800,
+        "strong_globs" => [".github/**", "**/Project.toml"],
+        "strong_labels" => ["breaking"],
+        "max_turns" => 60,
+        "timeout_minutes" => 30,
+        "repo_strong_globs" => Dict{String,Any}(),
+    ),
+    "budget" => Dict{String,Any}(
+        "bot_share" => 0.30,
+        "total_pause" => 0.70,
+        "usage_max_age_minutes" => 20,
+        "probe_model" => "haiku",
+        "default_util_per_usd_5h" => 0.01,
+        "default_util_per_usd_7d" => 0.002,
+    ),
+    "runner" => Dict{String,Any}(
+        "mode" => "podman",
+        "reviewer_image" => "localhost/ai-review-reviewer:latest",
+        "runner_image" => "localhost/ai-review-runner:latest",
+        "proxy_image" => "localhost/ai-review-proxy:latest",
+        "token_secret" => "claude_token",
+        "cpus" => 8,
+        "cpuset" => "8-15",
+        "memory" => "32g",
+        "run_timeout_seconds" => 1200,
+        "install_timeout_seconds" => 1800,
+        "gpu" => true,
+        "max_load" => 12.0,
+        "gpu_max_used_mib" => 2000,
+        "julia_pkg_server" => "https://pkg.julialang.org",
+    ),
+)
+
+expandpath(p::AbstractString) = startswith(p, "~") ? joinpath(homedir(), lstrip(p[2:end], '/')) : String(p)
+
+function merge_defaults(defaults::AbstractDict, user::AbstractDict)
+    out = Dict{String,Any}()
+    for (k, v) in defaults
+        out[k] = v isa AbstractDict && haskey(user, k) && user[k] isa AbstractDict ?
+            merge_defaults(v, user[k]) : get(user, k, v)
+    end
+    for (k, v) in user
+        haskey(out, k) || (out[k] = v)
+    end
+    return out
+end
+
+function load_config(path::AbstractString)
+    cfg = merge_defaults(DEFAULTS, TOML.parsefile(expandpath(path)))
+    isempty(cfg["github"]["repos"]) && error("config: github.repos is empty")
+    return cfg
+end
+
+load_config(d::AbstractDict) = merge_defaults(DEFAULTS, d)
+
+state_dir(cfg) = mkpath(expandpath(cfg["mode"]["state_dir"]))
+cache_dir(cfg) = mkpath(expandpath(cfg["mode"]["cache_dir"]))
+fullrepo(cfg, repo) = occursin('/', repo) ? repo : "$(cfg["github"]["org"])/$repo"
