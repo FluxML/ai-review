@@ -103,6 +103,13 @@ end
     @test occursin("possible regression", body) && occursin("```julia", body)
     @test occursin("commit `abcdef1`\n<sub>Claude Sonnet 5.5, 9 turns, 1 code run</sub>\n", body)
     @test !occursin("Assisted by", body) && endswith(body, "</details>\n")
+    v = render_review(Dict{String,Any}("verdict" => "One **major** problem:\n`f` overflows.", "summary" => "- a\n- b\n\nmore"),
+                      fakectx(mkjob()); model_name="M")
+    @test occursin("</sub>\n\n**One major problem: `f` overflows.**\n\n- a\n- b\n\nmore\n", v)
+    st = render_review(Dict{String,Any}("summary" => "s", "strengths" => ["Fixes #1:\nno more NaN", " "]), fakectx(mkjob()); model_name="M")
+    @test occursin("s\n\n**Strengths**\n\n- Fixes #1: no more NaN\n", st) && !occursin("- \n", st)
+    @test !occursin("Strengths", render_review(Dict{String,Any}("strengths" => Any[]), fakectx(mkjob()); model_name="M"))
+    @test !occursin("**\n\n\n", render_review(Dict{String,Any}("verdict" => "No problems found.", "summary" => ""), fakectx(mkjob()); model_name="M"))
     @test !occursin("@admin", body)
     tri = Dict{String,Any}("summary" => "s", "kind" => "bug", "labels" => ["bug", "made-up"],
         "duplicates" => Any[Dict{String,Any}("number" => 12, "reason" => "same")],
