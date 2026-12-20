@@ -673,7 +673,7 @@ end
         @test length(AIReview.pending_requests(cfg)) == 4
         ran = Int[]
         review(job) = (push!(ran, job.number);
-                       push!(st.data["prs"]["$(job.repo)#$(job.number)"]["reviews"], Dict{String,Any}("sha" => job.sha, "at" => isotime())); Dict())
+                       push!(st.data["prs"]["$(job.repo)#$(job.number)"]["reviews"], Dict{String,Any}("sha" => job.sha, "at" => isotime(), "model" => "m")); Dict())
         @test AIReview.process_requests!(cfg, gh, st, reg; log=l -> push!(logs, l), gate=_ -> (ok=true, reason=""), review) ==
               (ran=1, paused=false)
         @test ran == [1] && isempty(AIReview.pending_requests(cfg))
@@ -681,6 +681,68 @@ end
         @test any(contains("FluxML/Flux.jl#1: already reviewed since the request"), logs)
         @test reacted == [("/repos/FluxML/Flux.jl/issues/comments/7/reactions", "confused")]
     finally
+        close(server)
+    end
+end
+
+@testset "GitHub failures" begin
+    @test AIReview.transient(AIReview.GitHubError(503, "GET", "u", "")) && AIReview.transient(AIReview.GitHubError(429, "GET", "u", ""))
+    @test AIReview.transient(AIReview.GitHubError(403, "GET", "u", "You have exceeded a secondary rate limit"))
+    @test !AIReview.transient(AIReview.GitHubError(403, "GET", "u", "Resource not accessible")) && !AIReview.transient(AIReview.GitHubError(404, "GET", "u", ""))
+    @test AIReview.transient(EOFError()) && !AIReview.transient(ErrorException("x")) && !AIReview.transient(SystemError("open", 2))
+
+    hits = Dict{String,Int}()
+    server = HTTP.serve!("127.0.0.1", 0) do req
+        path = first(split(req.target, '?'))
+        n = hits[path] = get(hits, path, 0) + 1
+        json(x, s=200) = HTTP.Response(s, ["Content-Type" => "application/json"], JSON.json(x))
+        path == "/flaky" && return n <= 2 ? HTTP.Response(503, "busy") : json(Dict("ok" => true))
+        path == "/post502" && return HTTP.Response(502, "bad gateway")
+        path == "/post503" && return HTTP.Response(503, "busy")
+        path == "/repos/FluxML/Zygote.jl/pulls/1" && return HTTP.Response(503, "busy")
+        req.method == "POST" && endswith(path, "/reactions") && return json(Dict(), 201)
+        path in ("/repos/FluxML/Flux.jl/issues/1", "/repos/FluxML/Flux.jl/pulls/1") &&
+            return json(Dict("number" => 1, "state" => "open", "title" => "t", "labels" => [], "pull_request" => Dict(),
+                             "user" => Dict("login" => "someone"), "author_association" => "NONE", "head" => Dict("sha" => "abc")))
+        json(Dict("message" => "Not Found"), 404)
+    end
+    waits = AIReview.GITHUB_RETRY_WAITS[]
+    AIReview.GITHUB_RETRY_WAITS[] = [0.01, 0.01, 0.01]
+    try
+        gh = AIReview.GitHub("http://127.0.0.1:$(HTTP.port(server))", "FluxML", 0, 0, "", "t", typemax(DateTime))
+        @test AIReview.ghget(gh, "/flaky")["ok"] && hits["/flaky"] == 3
+        @test_throws AIReview.GitHubError AIReview.ghpost(gh, "/post502", Dict())
+        @test hits["/post502"] == 1                                   # may have gone through: not repeated
+        @test_throws AIReview.GitHubError AIReview.ghpost(gh, "/post503", Dict())
+        @test hits["/post503"] == 4
+
+        calls = Ref(0)
+        @test AIReview.with_retries(() -> (calls[] += 1) < 3 ? throw(AIReview.GitHubError(503, "POST", "u", "")) : :posted;
+                                    log=identity, waits=[0.0, 0.0, 0.0]) == :posted
+        @test_throws ErrorException AIReview.with_retries(() -> error("bug"); log=identity, waits=[0.0])
+        logs = String[]
+        @test AIReview.stale_after_review(Dict{String,Any}(), gh, nothing, mkjob(); log=l -> push!(logs, l)) === nothing
+        @test occursin("posting anyway", only(logs))
+
+        cfg = AIReview.load_config(Dict{String,Any}("github" => Dict{String,Any}("repos" => ["Flux.jl"]),
+                                                    "mode" => Dict{String,Any}("state_dir" => mktempdir())))
+        st = State(tempname(), empty_state())
+        st.data["prs"]["FluxML/Flux.jl#1"] = Dict{String,Any}("seen" => Dict{String,Any}(), "baseline" => "",
+            "reviews" => Any[Dict{String,Any}("sha" => "abc", "at" => isotime(now(UTC) + Minute(1)), "failed" => "x")])
+        reg = AIReview.Registry("me", AIReview.Instance[])
+        AIReview.request!(cfg, "FluxML/Flux.jl#1"; comment=Dict("repo" => "FluxML/Flux.jl", "id" => 9))
+        down(job) = throw(AIReview.GitHubError(503, "GET", "u", "busy"))
+        open_gate = _ -> (ok=true, reason="")
+        for k in 1:AIReview.REQUEST_MAX_ATTEMPTS-1
+            @test AIReview.process_requests!(cfg, gh, st, reg; log=identity, gate=open_gate, review=down) == (ran=0, paused=true)
+            @test JSON.parsefile(only(AIReview.pending_requests(cfg)))["attempts"] == k
+        end
+        @test AIReview.process_requests!(cfg, gh, st, reg; log=identity, gate=open_gate, review=down) == (ran=0, paused=false)
+        @test isempty(AIReview.pending_requests(cfg)) && get(hits, "/repos/FluxML/Flux.jl/issues/comments/9/reactions", 0) == 1
+        AIReview.request!(cfg, "FluxML/Flux.jl#1")                   # a failed attempt is not a review
+        @test AIReview.process_requests!(cfg, gh, st, reg; log=identity, gate=open_gate, review=_ -> Dict()) == (ran=1, paused=false)
+    finally
+        AIReview.GITHUB_RETRY_WAITS[] = waits
         close(server)
     end
 end

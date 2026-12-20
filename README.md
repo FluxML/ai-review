@@ -51,6 +51,8 @@ The running service picks up a comment at its next poll (within 10 minutes) and 
 skips the quiet period and the other selection rules, but not the budget gate or the security
 check of outsiders' code. It is not run for closed threads or repositories the bot does not
 watch, nor when the same commit was reviewed after the request; the comment then gets a 😕.
+If GitHub is unavailable, the request stays queued and is tried again at the next polls, up
+to 5 times.
 As with feedback, only the instance owner's comments count.
 
 ## Feedback on a review

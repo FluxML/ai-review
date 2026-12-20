@@ -175,7 +175,12 @@ function post!(cfg, gh, st, ctx, body, labels)
         return ghjson(r)["html_url"]
     else
         c = ghpost(gh, "/repos/$(job.repo)/issues/$(job.number)/comments", Dict("body" => body))
-        isempty(labels) || ghpost(gh, "/repos/$(job.repo)/issues/$(job.number)/labels", Dict("labels" => labels))
+        # Failing here must not fail the job: posting again would repeat the comment.
+        isempty(labels) || try
+            ghpost(gh, "/repos/$(job.repo)/issues/$(job.number)/labels", Dict("labels" => labels))
+        catch e
+            logline("could not add labels to $(job.repo)#$(job.number): " * sprint(showerror, e))
+        end
         return c["html_url"]
     end
 end
@@ -202,14 +207,15 @@ function write_shadow!(cfg, ctx, body, labels, entry)
     return issue["html_url"]
 end
 
-function record_failure!(st, job, msg; log)
+"Count a failure; after `limit` of them on the same commit or issue, stop trying it."
+function record_failure!(st, job, msg; log, limit=2)
     key = "$(job.repo)#$(job.number)"
     log("FAILED $key: $msg")
     tbl = job.kind == :pr ? get!(st.data["prs"][key], "failures", Dict{String,Any}()) :
                             get!(st.data, "issue_failures", Dict{String,Any}())
     k = job.kind == :pr ? job.sha : key
     tbl[k] = get(tbl, k, 0) + 1
-    if tbl[k] >= 2
+    if tbl[k] >= limit
         done = Dict{String,Any}("sha" => job.sha, "at" => isotime(), "failed" => msg)
         job.kind == :pr ? push!(st.data["prs"][key]["reviews"], done) : (st.data["issues"][key] = done)
     end
@@ -223,8 +229,38 @@ function drop_stale(key, why; log)
     return nothing
 end
 
+const TRANSIENT_FAILURE_LIMIT = 4
+
+"Seconds to wait before each new attempt to post a finished review, while GitHub fails transiently."
+const POST_RETRY_WAITS = Ref([60.0, 120.0, 300.0, 600.0])
+
+"Run `f`, again after each of `waits` while it fails transiently: a finished review is worth waiting for."
+function with_retries(f; log=logline, waits=POST_RETRY_WAITS[])
+    for w in waits
+        try
+            return f()
+        catch e
+            transient(e) || rethrow()
+            log("posting failed, retrying in $(round(Int, w)) s: " * sprint(showerror, e))
+            sleep(w)
+        end
+    end
+    return f()
+end
+
+"Why a finished review should not be posted, or `nothing`; when GitHub cannot say, post it."
+function stale_after_review(cfg, gh, reg, job; log=logline)
+    try
+        return stale_reason(cfg, gh, reg, job)
+    catch e
+        transient(e) || rethrow()
+        log("could not check $(job.repo)#$(job.number) for new commits; posting anyway: " * sprint(showerror, e))
+        return nothing
+    end
+end
+
 "Review one PR or triage one issue: prepare, run the agent (escalating if asked), check, publish."
-function process_job!(cfg, gh, st, job::Job; log=logline, keep=false, reg=nothing)
+function process_job!(cfg, gh, st, job::Job; log=logline, keep=false, reg=nothing, rethrow_transient=false)
     key = "$(job.repo)#$(job.number)"
     workroot = mkpath(joinpath(cache_dir(cfg), "work"))
     workdir = mktempdir(workroot; prefix="$(basename(job.repo))-$(job.number)-", cleanup=false)
@@ -269,7 +305,7 @@ function process_job!(cfg, gh, st, job::Job; log=logline, keep=false, reg=nothin
         res = run_review(cfg, ctx, ctx.model, schema, broker)
         ledger_entry!(st, res; kind=string(job.kind), key)
         update_usage!(st, res.limits) || (res.ok && log("warning: no rate-limit event in the run"))
-        (why = stale_reason(cfg, gh, reg, job)) === nothing || return drop_stale(key, why; log)
+        (why = stale_after_review(cfg, gh, reg, job; log)) === nothing || return drop_stale(key, why; log)
         reasons = copy(ctx.route_reasons)
         if res.ok && ctx.model == cfg["models"]["default"] && get(res.output, "escalate", false) === true
             gate = budget_gate(cfg, st)
@@ -278,7 +314,7 @@ function process_job!(cfg, gh, st, job::Job; log=logline, keep=false, reg=nothin
                 res2 = run_review(cfg, ctx, cfg["models"]["strong"], schema, broker)
                 ledger_entry!(st, res2; kind=string(job.kind), key)
                 update_usage!(st, res2.limits)
-                res2.ok && (why = stale_reason(cfg, gh, reg, job)) !== nothing && return drop_stale(key, why; log)
+                res2.ok && (why = stale_after_review(cfg, gh, reg, job; log)) !== nothing && return drop_stale(key, why; log)
                 res2.ok && (res = res2; push!(reasons, "escalated by the default model"))
             else
                 log("not escalating $key: $(gate.reason)")
@@ -304,7 +340,7 @@ function process_job!(cfg, gh, st, job::Job; log=logline, keep=false, reg=nothin
                                  "runs" => runs, "output" => res.output,
                                  "shadow" => !cfg["mode"]["post"], "log" => res.log,
                                  "security_check" => check === nothing ? "not needed" : check.verdict)
-        entry["url"] = publish!(cfg, gh, st, ctx, render, inline, labels, entry; log)
+        entry["url"] = with_retries(() -> publish!(cfg, gh, st, ctx, render, inline, labels, entry; log); log)
         entry["inline_comments"] = length(inline)
         delete!(entry, "output")
         job.kind == :pr ? push!(st.data["prs"][key]["reviews"], entry) : (st.data["issues"][key] = entry)
@@ -313,8 +349,14 @@ function process_job!(cfg, gh, st, job::Job; log=logline, keep=false, reg=nothin
         log("done $key: $(entry["url"]) (\$$(round(res.cost_usd; digits=2)), $(res.turns) turns, $(entry["runs"]) runs)")
         return entry
     catch e
-        record_failure!(st, job, sprint(showerror, e); log)
-        log(sprint(Base.display_error, e, catch_backtrace()))
+        if transient(e)
+            # Given more tries, since it may pass; each retry after the agent ran costs a review.
+            record_failure!(st, job, "for now: " * sprint(showerror, e); log, limit=TRANSIENT_FAILURE_LIMIT)
+            rethrow_transient && rethrow()
+        else
+            record_failure!(st, job, sprint(showerror, e); log)
+            log(sprint(Base.display_error, e, catch_backtrace()))
+        end
         return nothing
     finally
         broker === nothing || close(broker)
