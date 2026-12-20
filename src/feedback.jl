@@ -37,7 +37,7 @@ function run_summary(st, key)
         get(st.data["issues"], key, nothing)
     end
     (entry === nothing || !haskey(entry, "model_name")) && return ""
-    s = "$(entry["model_name"]), $(entry["turns"]) turns, $(get(entry, "runs", 0)) code runs"
+    s = run_line(entry["model_name"], entry["turns"], get(entry, "runs", 0))
     reasons = get(entry, "route_reasons", Any[])
     isempty(reasons) || (s *= "; strong model because: " * join(reasons, "; "))
     return s

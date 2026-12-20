@@ -118,9 +118,44 @@ function check_shadow_repo(sgh, srepo)
         error("mode.shadow_repo = $srepo is not a private repository; refusing to post shadow reviews there")
 end
 
-function publish!(cfg, gh, st, ctx, body, labels, entry; log=logline)
-    cfg["mode"]["post"] && return keeping_subscription(() -> post!(cfg, gh, st, ctx, body, labels), cfg, gh, ctx.job; log)
-    return write_shadow!(cfg, ctx, body, labels, entry)
+"Post (or, in shadow mode, write) the comment that `render(inline)` gives, after the comments on specific lines."
+function publish!(cfg, gh, st, ctx, render, inline, labels, entry; log=logline)
+    if cfg["mode"]["post"]
+        return keeping_subscription(cfg, gh, ctx.job; log) do
+            done = post_inline!(gh, ctx, inline, entry["model_name"]; log)
+            post!(cfg, gh, st, ctx, render(done), labels)
+        end
+    end
+    return write_shadow!(cfg, ctx, render(inline) * shadow_inline(inline), labels, entry)
+end
+
+"Post `inline` findings as one review of comments on their lines; returns those now on the PR."
+function post_inline!(gh, ctx, inline, model_name; log=logline)
+    isempty(inline) && return Any[]
+    job = ctx.job
+    me = whoami(gh)
+    existing = try
+        ghget(gh, "/repos/$(job.repo)/pulls/$(job.number)/comments"; query=Dict("per_page" => "100"))
+    catch e
+        log("could not list the PR's line comments: " * sprint(showerror, e)); Any[]
+    end
+    have = Set{Tuple{String,Int,String}}()
+    for c in existing
+        m = match(INLINE_MARKER, something(get(c, "body", nothing), ""))
+        (m === nothing || get(c, "line", nothing) === nothing || get(get(c, "user", Dict()), "login", "") != me) && continue
+        push!(have, (c["path"], c["line"], m.captures[1]))
+    end
+    new = filter(f -> !((f["file"], f["line"], inline_key(f)) in have), inline)
+    isempty(new) && return inline
+    comments = [Dict("path" => f["file"], "line" => f["line"], "side" => "RIGHT", "body" => render_inline(f)) for f in new]
+    try
+        ghpost(gh, "/repos/$(job.repo)/pulls/$(job.number)/reviews",
+               Dict("commit_id" => job.sha, "event" => "COMMENT", "body" => inline_review_body(model_name), "comments" => comments))
+        return inline
+    catch e
+        log("comments on lines failed, keeping them in the summary: " * sprint(showerror, e))
+        return filter(f -> !any(x -> x === f, new), inline)
+    end
 end
 
 function post!(cfg, gh, st, ctx, body, labels)
@@ -252,8 +287,11 @@ function process_job!(cfg, gh, st, job::Job; log=logline, keep=false, reg=nothin
         name = pretty_model(res.model_id)
         mk = marker(; kind=job.kind == :pr ? "review" : "triage", sha=job.sha, by=reg === nothing ? "" : reg.self,
                     n=job.kind == :pr ? count(r -> !haskey(r, "skipped"), st.data["prs"][key]["reviews"]) + 1 : 1)
-        body = job.kind == :pr ? render_review(res.output, ctx; model_name=name, marker=mk) :
-                                 render_triage(res.output, ctx; model_name=name, marker=mk)
+        runs = broker === nothing ? 0 : length(broker.calls)
+        render(inline) = job.kind == :pr ? render_review(res.output, ctx; model_name=name, turns=res.turns, runs, marker=mk, inline) :
+                                           render_triage(res.output, ctx; model_name=name, turns=res.turns, runs, marker=mk)
+        inline = job.kind == :pr ? inline_findings(res.output, diff_lines(read(joinpath(workdir, "input", "pr.diff"), String))) : Any[]
+        body = render(Any[])
         labels = job.kind == :issue ? valid_labels(res.output, ctx.labels_available) : String[]
         if leaks_secret(body, known_secrets(cfg, gh)) || leaks_secret(JSON.json(res.output), known_secrets(cfg, gh))
             log("ALERT $key: the output contains a credential-shaped string; nothing was posted. Log: $(res.log)")
@@ -262,10 +300,11 @@ function process_job!(cfg, gh, st, job::Job; log=logline, keep=false, reg=nothin
         end
         entry = Dict{String,Any}("at" => isotime(), "sha" => job.sha, "model" => res.model_id, "model_name" => name,
                                  "cost_usd" => res.cost_usd, "turns" => res.turns, "route_reasons" => reasons,
-                                 "runs" => broker === nothing ? 0 : length(broker.calls), "output" => res.output,
+                                 "runs" => runs, "output" => res.output,
                                  "shadow" => !cfg["mode"]["post"], "log" => res.log,
                                  "security_check" => check === nothing ? "not needed" : check.verdict)
-        entry["url"] = publish!(cfg, gh, st, ctx, body, labels, entry; log)
+        entry["url"] = publish!(cfg, gh, st, ctx, render, inline, labels, entry; log)
+        entry["inline_comments"] = length(inline)
         delete!(entry, "output")
         job.kind == :pr ? push!(st.data["prs"][key]["reviews"], entry) : (st.data["issues"][key] = entry)
         record_action!(st; kind=string(job.kind), repo=job.repo, number=job.number, author=job.author,
