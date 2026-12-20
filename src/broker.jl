@@ -10,7 +10,8 @@ const RUN_TOOL = Dict{String,Any}(
         `checkout` selects the PR head (default) or the merge base, both with their dependencies
         installed; BenchmarkTools and Chairmarks are also available. There is no network. Runs are
         capped in time, cores and memory; keep them small (a benchmark, a reproduction, one testset).
-        Set `gpu` only when the check needs CUDA; the GPU may be busy.""",
+        Set `gpu` only when the check needs CUDA; the GPU may be busy. With `gpu`, the package and CUDA
+        are resolved together in one environment, so shared dependencies may differ from the CPU runs'.""",
     "inputSchema" => Dict{String,Any}(
         "type" => "object",
         "properties" => Dict{String,Any}(

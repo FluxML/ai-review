@@ -495,3 +495,20 @@ end
         close(server)
     end
 end
+
+@testset "GPU environment" begin
+    w = mktempdir()
+    head = mkpath(joinpath(w, "head")); base = mkpath(joinpath(w, "base"))
+    write(joinpath(head, "Project.toml"), "name = \"Foo\"\nuuid = \"7a1f5c3e-0b2d-4c6e-9f81-2d3c4b5a6e70\"\n")
+    write(joinpath(base, "Project.toml"), "[deps]\nCUDA = \"052768ef-5323-5732-b1bb-66c8b64840ba\"\n")
+    @test AIReview.is_package(head) && !AIReview.is_package(base) && !AIReview.is_package(joinpath(w, "none"))
+    mkpath(AIReview.gpu_env(w, "head"))
+    @test AIReview.run_project(w, "head", true) == "/depot/review/environments/gpu-head"
+    @test AIReview.run_project(w, "head", false) == "/work/head"
+    @test AIReview.run_project(w, "base", true) == "/work/base"
+    for g in (String[], ["head", "base"])
+        ex = Meta.parseall(AIReview.install_script(g))
+        @test !any(e -> e isa Expr && e.head in (:error, :incomplete), ex.args)
+    end
+    @test occursin("for d in [\"head\"]", AIReview.install_script(["head"]))
+end
