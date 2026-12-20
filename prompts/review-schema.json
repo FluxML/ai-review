@@ -1,10 +1,11 @@
 {
   "type": "object",
   "additionalProperties": false,
-  "required": ["verdict", "summary", "risk", "findings", "performance", "escalate"],
+  "required": ["verdict", "summary", "strengths", "risk", "findings", "performance", "escalate"],
   "properties": {
     "verdict": {"type": "string", "maxLength": 200},
     "summary": {"type": "string", "maxLength": 2000},
+    "strengths": {"type": "array", "maxItems": 5, "items": {"type": "string", "maxLength": 400}},
     "risk": {"type": "string", "enum": ["low", "medium", "high"]},
     "risk_reason": {"type": "string", "maxLength": 500},
     "findings": {

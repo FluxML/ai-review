@@ -166,6 +166,12 @@ function render_review(out::AbstractDict, ctx; model_name, turns=nothing, runs=n
     isempty(verdict) || println(io, "**", replace(verdict, "**" => ""), "**\n")
     summary = strip(sanitize(get(out, "summary", "")))
     isempty(summary) || println(io, summary, "\n")
+    strengths = filter!(!isempty, [strip(replace(sanitize(s), r"\s+" => " ")) for s in get(out, "strengths", Any[])])
+    if !isempty(strengths)
+        println(io, "**Strengths**\n")
+        foreach(s -> println(io, "- ", s), strengths)
+        println(io)
+    end
     rr = get(out, "risk_reason", "")
     isempty(rr) || println(io, "<sub>Risk: ", sanitize(rr), "</sub>\n")
     findings = sort(collect(get(out, "findings", Any[])); by=f -> get(SEVERITY_ORDER, get(f, "severity", "nit"), 5))
