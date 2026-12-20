@@ -307,6 +307,41 @@ function poll_once(cfg; log=logline)
     return n
 end
 
+refresh_active!(cfg; log=logline) =
+    refresh_depot(with_repos(cfg, resolve_repos(cfg, GitHub(cfg); active_days=cfg["runner"]["depot_active_days"])); log)
+
+"Which upkeep is due: `:images` every `rebuild_days`, `:refresh` daily at `refresh_hour`, else `:registry` hourly."
+function upkeep_due(cfg, dir; t=time(), hour_now=hour(now()))
+    r = cfg["runner"]
+    age(name) = (f = joinpath(dir, name); isfile(f) ? (t - mtime(f)) / 3600 : Inf)
+    due = Symbol[]
+    r["rebuild_days"] > 0 && age("images-built") >= 24 * r["rebuild_days"] && push!(due, :images)
+    a = age("depot-refreshed")
+    # A new Julia invalidates the compiled caches, so new images mean a refresh too.
+    (:images in due || a >= 48 || (a >= 12 && hour_now == r["refresh_hour"])) && push!(due, :refresh)
+    :refresh in due || 60 * age("registry-updated") < r["registry_update_minutes"] || push!(due, :registry)
+    return due
+end
+
+"Keep the sandboxes' packages and images fresh. Runs between polls, so no review is reading them meanwhile."
+function upkeep!(cfg; log=logline)
+    cfg["runner"]["mode"] == "podman" || return
+    dir = state_dir(cfg)
+    stamp(name) = touch(joinpath(dir, name))
+    isfile(joinpath(dir, "images-built")) || stamp("images-built")   # built at setup
+    due = upkeep_due(cfg, dir)
+    if :images in due
+        rebuild_images(cfg; log) || log("WARNING: rebuilding the images failed; next try in $(cfg["runner"]["rebuild_days"]) days")
+        stamp("images-built")
+    end
+    if :refresh in due
+        refresh_active!(cfg; log) || log("WARNING: the depot refresh failed")
+        stamp("depot-refreshed"); stamp("registry-updated")
+    elseif :registry in due
+        update_registry(cfg; log) && stamp("registry-updated")
+    end
+end
+
 function serve(cfg; log=logline)
     check_posting_identity(cfg, GitHub(cfg))
     cfg["mode"]["post"] && get(cfg["github"], "post_as", "app") == "user" && !uses_token_file(cfg) &&
@@ -321,6 +356,11 @@ function serve(cfg; log=logline)
     repos = cfg["github"]["repos"] == ["*"] ? "all non-archived $(cfg["github"]["org"]) repos" : join(cfg["github"]["repos"], ", ")
     log("ai-review started: $repos; posting $(cfg["mode"]["post"] ? "on, as the $(cfg["github"]["post_as"] == "app" ? "GitHub App" : "maintainer's account")" : "off (shadow)")")
     while true
+        try
+            upkeep!(cfg; log)
+        catch e
+            log("upkeep failed: " * sprint(showerror, e))
+        end
         try
             poll_once(cfg; log)
         catch e
@@ -379,7 +419,8 @@ function main(args=ARGS)
           review REF       review or triage OWNER/REPO#N now, in shadow mode (add --keep to keep the work folder)
           status [--probe] usage and budget (--probe asks Claude for fresh numbers)
           setup            create the internal network and start the package proxy
-          refresh          update the shared Julia depot
+          refresh          update the shared Julia depot (serve also does it daily)
+          build            rebuild the container images on fresh base images (serve also does it weekly)
         config: \$AI_REVIEW_CONFIG or ~/.config/ai-review/config.toml""")
     cfg = load_config(path)
     cmd == "serve" && return serve(cfg)
@@ -388,8 +429,14 @@ function main(args=ARGS)
     cmd == "status" && return status(cfg; probe="--probe" in args)
     cmd == "setup" && return ensure_proxy(cfg)
     if cmd == "refresh"
-        active = resolve_repos(cfg, GitHub(cfg); active_days=cfg["runner"]["depot_active_days"])
-        return refresh_depot(with_repos(cfg, active); log=logline)
+        ok = refresh_active!(cfg)
+        ok && foreach(n -> touch(joinpath(state_dir(cfg), n)), ("depot-refreshed", "registry-updated"))
+        return ok
+    end
+    if cmd == "build"
+        ok = rebuild_images(cfg; log=logline)
+        ok && touch(joinpath(state_dir(cfg), "images-built"))
+        return ok
     end
     error("unknown command $cmd")
 end

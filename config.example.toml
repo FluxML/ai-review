@@ -80,6 +80,11 @@ cpus = 8
 cpuset = "8-15"
 memory = "32g"
 run_timeout_seconds = 1200
+# Between polls, serve updates the package registry every registry_update_minutes, refreshes
+# the shared depot daily at refresh_hour (local time), and rebuilds the images every rebuild_days.
+registry_update_minutes = 60
+refresh_hour = 4
+rebuild_days = 7
 max_job_gb = 50               # a sandbox is stopped when its review's files pass this,
 min_free_gb = 100             # or when free disk space falls below this
 gpu = true

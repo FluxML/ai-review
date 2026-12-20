@@ -512,3 +512,18 @@ end
     end
     @test occursin("for d in [\"head\"]", AIReview.install_script(["head"]))
 end
+
+@testset "upkeep schedule" begin
+    d = mktempdir()
+    foreach(n -> touch(joinpath(d, n)), ("images-built", "depot-refreshed", "registry-updated"))
+    due(h; hour_now=10, c=cfg) = AIReview.upkeep_due(c, d; t=time() + 3600h, hour_now)
+    @test due(0.5) == []
+    @test due(1.5) == [:registry]
+    @test due(13; hour_now=4) == [:refresh]
+    @test due(13; hour_now=10) == [:registry]
+    @test due(49) == [:refresh]
+    @test due(24 * 7 + 1) == [:images, :refresh]
+    @test due(24 * 7 + 1; c=AIReview.merge_defaults(cfg, Dict{String,Any}("runner" => Dict{String,Any}("rebuild_days" => 0)))) == [:refresh]
+    rm(joinpath(d, "depot-refreshed"))
+    @test due(0.1) == [:refresh]
+end
