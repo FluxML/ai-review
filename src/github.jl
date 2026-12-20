@@ -20,6 +20,22 @@ struct GitHubError <: Exception
 end
 Base.showerror(io::IO, e::GitHubError) = print(io, "GitHub $(e.method) $(e.url) → $(e.status): ", first(e.body, 500))
 
+"True for a failure that may pass on its own: GitHub unavailable or rate-limiting, or the network."
+transient(e::GitHubError) = e.status >= 500 || e.status == 429 ||
+                            (e.status == 403 && occursin("rate limit", lowercase(e.body)))
+transient(e::Union{Base.IOError,EOFError}) = true
+transient(e::Exception) = !(e isa SystemError) && HTTP.isrecoverable(e)
+transient(e) = false
+
+"Seconds to wait before each new attempt of a GitHub request that failed transiently."
+const GITHUB_RETRY_WAITS = Ref([3.0, 15.0, 60.0])
+
+# A POST that failed with 502 or 504 may have gone through: repeating it could post twice.
+may_retry(method, e::GitHubError) = transient(e) && (method != "POST" || e.status in (429, 503))
+may_retry(method, e) = transient(e)
+
+retry_after(r) = (s = tryparse(Float64, HTTP.header(r, "Retry-After", "")); s === nothing ? nothing : min(s, 120.0))
+
 function GitHub(cfg::AbstractDict; api="https://api.github.com")
     g = cfg["github"]
     if get(g, "post_as", "app") == "app" && g["app_id"] != 0
@@ -124,11 +140,21 @@ function ghrequest(gh::GitHub, method, path; query=nothing, body=nothing,
     payload = body === nothing ? nothing : JSON.json(body)
     payload === nothing || push!(hdr, "Content-Type" => "application/json")
     kw = query === nothing ? (;) : (; query)
-    r = HTTP.request(method, url, hdr, payload; status_exception=false, retry_non_idempotent=false, kw...)
-    if r.status >= 400 && !(r.status in allow)
-        throw(GitHubError(r.status, method, url, String(copy(r.body))))
+    waits = GITHUB_RETRY_WAITS[]
+    for attempt in 0:length(waits)
+        last_try = attempt == length(waits)
+        r = try
+            HTTP.request(method, url, hdr, payload; status_exception=false, retry=false, kw...)
+        catch e
+            (last_try || !may_retry(method, e)) && rethrow()
+            sleep(waits[attempt+1])
+            continue
+        end
+        (r.status < 400 || r.status in allow) && return r
+        err = GitHubError(r.status, method, url, String(copy(r.body)))
+        (last_try || !may_retry(method, err)) && throw(err)
+        sleep(something(retry_after(r), waits[attempt+1]))
     end
-    return r
 end
 
 ghjson(r) = isempty(r.body) ? nothing : tojulia(JSON.parse(String(copy(r.body))))

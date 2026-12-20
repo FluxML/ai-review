@@ -4,6 +4,7 @@
 
 const REVIEW_COMMAND = "/ai-review review"
 const REQUEST_TICK_SECONDS = 15
+const REQUEST_MAX_ATTEMPTS = 5
 
 requests_dir(cfg) = mkpath(joinpath(state_dir(cfg), "requests"))
 pid_path(cfg) = joinpath(state_dir(cfg), "serve.pid")
@@ -53,7 +54,7 @@ function request_skip_reason(cfg, st, job, req)
         return "not a watched repository"
     get(job.item, "state", "open") == "open" || return "closed"
     key = "$(job.repo)#$(job.number)"
-    since(e) = !haskey(e, "skipped") && parsetime(e["at"]) >= parsetime(req["at"])
+    since(e) = haskey(e, "model") && parsetime(e["at"]) >= parsetime(req["at"])
     if job.kind == :pr
         any(e -> since(e) && e["sha"] == job.sha, get(get(st.data["prs"], key, Dict()), "reviews", Any[])) &&
             return "already reviewed since the request"
@@ -67,11 +68,12 @@ end
 """
 Run the queued requests, oldest first, skipping the selection rules (quiet period, drafts,
 threads open before the bot started, re-review limits) but not the budget gate or the security
-check. Returns how many ran, and whether the budget gate stopped them; those left wait.
+check. Returns how many ran, and whether the budget gate or GitHub stopped them; those left wait
+for the next poll, and a request is dropped after failing on GitHub `REQUEST_MAX_ATTEMPTS` times.
 """
 function process_requests!(cfg, gh, st, reg; log=logline,
                            gate=st -> budget_gate(cfg, st; refresh=() -> refresh_usage!(cfg, st)),
-                           review=job -> process_job!(cfg, gh, st, job; log, reg))
+                           review=job -> process_job!(cfg, gh, st, job; log, reg, rethrow_transient=true))
     n = 0
     for f in pending_requests(cfg)
         req = try
@@ -96,6 +98,15 @@ function process_requests!(cfg, gh, st, reg; log=logline,
                 react!(gh, comment, "confused"; log)
             end
         catch e
+            attempts = get(req, "attempts", 0) + 1
+            if transient(e) && attempts < REQUEST_MAX_ATTEMPTS
+                req["attempts"] = attempts
+                write(f * ".tmp", JSON.json(req))
+                mv(f * ".tmp", f; force=true)
+                log("the requested review of $(req["ref"]) waits for GitHub (attempt $attempts): " * sprint(showerror, e))
+                save!(st)
+                return (ran=n, paused=true)
+            end
             log("the requested review of $(req["ref"]) failed: " * sprint(showerror, e))
             react!(gh, comment, "confused"; log)
         end
