@@ -1,11 +1,11 @@
-# Feedback on the bot: a comment by the instance's owner that starts with the feedback command
-# opens an issue in the ai-review repo, quoting the AI comment it is about. Only the owner's
-# comments count: the bot posts under their account, so anyone else could otherwise open
-# issues in their name. The bot's own comments start with the marker, so they never match.
+# Commands in comments by the instance's owner. The feedback command opens an issue in the
+# ai-review repo, quoting the AI comment it is about; the review command queues a review or
+# triage of the thread (requests.jl). Only the owner's comments count: the bot posts under
+# their account, so anyone else could otherwise act in their name. The bot's own comments
+# start with the marker, so they never match.
 
-"The feedback text after the command, or `nothing` if the comment is not a feedback command."
-function feedback_text(cfg, body)
-    cmd = cfg["feedback"]["command"]
+"The text after `cmd` at the start of `body`, or `nothing` if the comment is not that command."
+function command_text(cmd, body)
     s = lstrip(body)
     startswith(s, cmd) || return nothing
     rest = s[ncodeunits(cmd)+1:end]
@@ -13,8 +13,10 @@ function feedback_text(cfg, body)
     return String(strip(rest))
 end
 
+feedback_text(cfg, body) = command_text(cfg["feedback"]["command"], body)
+
 "Accounts whose commands count: the token's owner, or `feedback.from` (needed when posting as the App)."
-feedback_authors(cfg, reg) = isempty(cfg["feedback"]["from"]) ? [reg.self] : cfg["feedback"]["from"]
+command_authors(cfg, reg) = isempty(cfg["feedback"]["from"]) ? [reg.self] : cfg["feedback"]["from"]
 
 "The last AI comment in the thread posted before `before`, from a trusted instance."
 function latest_ai_comment(gh, reg, repo, number, before)
@@ -81,13 +83,13 @@ function open_feedback_issue!(cfg, gh, st, reg, repo, c, text)
     return issue["html_url"]
 end
 
-"Turn new feedback commands from the owner into issues. Returns how many were opened."
-function process_feedback!(cfg, gh, st, reg; log=logline)
+"Act on new commands from the owner: feedback becomes an issue, the review command a request. Returns how many."
+function process_commands!(cfg, gh, st, reg; log=logline)
     f = cfg["feedback"]
-    isempty(f["repo"]) && return 0
     done = get!(st.data, "feedback", Dict{String,Any}())
-    authors = feedback_authors(cfg, reg)
-    opened = 0
+    requested = get!(st.data, "requests", Dict{String,Any}())
+    authors = command_authors(cfg, reg)
+    acted = 0
     for repo in cfg["github"]["repos"]
         full = fullrepo(cfg, repo)
         rs = get!(st.data["repos"], full, Dict{String,Any}())
@@ -99,9 +101,19 @@ function process_feedback!(cfg, gh, st, reg; log=logline)
             rs["feedback_since"] = isotime(max(parsetime(rs["feedback_since"]), parsetime(c["updated_at"])))
             c["user"]["login"] in authors || continue
             id = string(c["id"])
-            haskey(done, id) && continue
-            text = feedback_text(cfg, something(get(c, "body", nothing), ""))
-            text === nothing && continue
+            (haskey(done, id) || haskey(requested, id)) && continue
+            body = something(get(c, "body", nothing), "")
+            if command_text(REVIEW_COMMAND, body) !== nothing
+                ref = "$full#$(split(c["issue_url"], '/')[end])"
+                request!(cfg, ref; by=c["user"]["login"], comment=Dict("repo" => full, "id" => c["id"]))
+                requested[id] = Dict{String,Any}("ref" => ref, "at" => isotime())
+                react!(gh, Dict("repo" => full, "id" => c["id"]), "eyes"; log)
+                log("review requested on $(c["html_url"])")
+                acted += 1
+                continue
+            end
+            text = feedback_text(cfg, body)
+            (text === nothing || isempty(f["repo"])) && continue
             url = open_feedback_issue!(cfg, gh, st, reg, full, c, text)
             done[id] = Dict{String,Any}("issue" => url, "at" => isotime())
             try
@@ -110,8 +122,8 @@ function process_feedback!(cfg, gh, st, reg; log=logline)
                 log("could not react to the feedback comment: " * sprint(showerror, e))
             end
             log("feedback on $(c["html_url"]) → $url")
-            opened += 1
+            acted += 1
         end
     end
-    return opened
+    return acted
 end
