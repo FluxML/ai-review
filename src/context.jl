@@ -31,10 +31,19 @@ end
 
 function ci_summary(gh, repo, sha)
     lines = String[]
-    runs = ghget(gh, "/repos/$repo/commits/$sha/check-runs"; query=Dict("per_page" => "100"))
-    for r in runs["check_runs"]
-        push!(lines, "- check `$(r["name"])`: $(r["status"])" *
-                     (r["conclusion"] === nothing ? "" : ", $(r["conclusion"])"))
+    try
+        runs = ghget(gh, "/repos/$repo/commits/$sha/check-runs"; query=Dict("per_page" => "100"))
+        for r in runs["check_runs"]
+            push!(lines, "- check `$(r["name"])`: $(r["status"])" *
+                         (r["conclusion"] === nothing ? "" : ", $(r["conclusion"])"))
+        end
+    catch
+        # Fine-grained tokens cannot read check runs; workflow runs cover GitHub Actions.
+        runs = ghget(gh, "/repos/$repo/actions/runs"; query=Dict("head_sha" => sha, "per_page" => "50"))
+        for r in runs["workflow_runs"]
+            push!(lines, "- workflow `$(r["name"])`: $(r["status"])" *
+                         (r["conclusion"] === nothing ? "" : ", $(r["conclusion"])"))
+        end
     end
     st = ghget(gh, "/repos/$repo/commits/$sha/status")
     for s in st["statuses"]

@@ -111,7 +111,8 @@ To post as yourself, create a fine-grained token at
 https://github.com/settings/personal-access-tokens/new: resource owner FluxML, all
 repositories (or, if `github.repos` lists some, those plus FluxML/ai-review for feedback
 issues), permissions **Issues** and **Pull requests** read and write, **Contents**,
-**Checks** and **Commit statuses** read-only. Save it with
+**Commit statuses** and **Actions** read-only (fine-grained tokens can't read check runs, so
+the bot reads workflow runs instead). Save it with
 `(umask 077; cat > ~/.config/ai-review/github-token)`, paste, Ctrl-D. The organization must
 allow fine-grained tokens (organization settings, Personal access tokens). A fine-grained
 token belongs to one organization, so make one more for each other organization in

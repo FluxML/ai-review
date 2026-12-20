@@ -477,3 +477,21 @@ end
     text, code, _, why = AIReview.guarded_capture(disk(10^9, 50), `sleep 1`, "air-none", d; every=0.2)
     @test code == 0 && occursin("free disk space", why)
 end
+
+@testset "CI without check runs" begin
+    server = HTTP.serve!("127.0.0.1", 0) do req
+        path = first(split(req.target, '?'))
+        endswith(path, "/check-runs") && return HTTP.Response(403, "Resource not accessible by personal access token")
+        body = endswith(path, "/actions/runs") ?
+            Dict("workflow_runs" => [Dict("name" => "CI", "status" => "completed", "conclusion" => "failure")]) :
+            Dict("statuses" => [Dict("context" => "buildkite/flux", "state" => "success", "description" => "Passed")])
+        HTTP.Response(200, ["Content-Type" => "application/json"], JSON.json(body))
+    end
+    try
+        gh = AIReview.GitHub("http://127.0.0.1:$(HTTP.port(server))", "FluxML", 0, 0, "", "t", typemax(DateTime))
+        @test AIReview.ci_summary(gh, "FluxML/Flux.jl", "s1") ==
+              "- workflow `CI`: completed, failure\n- status `buildkite/flux`: success — Passed"
+    finally
+        close(server)
+    end
+end
