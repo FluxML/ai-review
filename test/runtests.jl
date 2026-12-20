@@ -75,6 +75,13 @@ end
     @test sanitize("see https://docs.julialang.org/en/v1/ now") == "see https://docs.julialang.org/en/v1/ now"
     @test sanitize("<img src=x onerror=alert(1)>") == "&lt;img src=x onerror=alert(1)>"
     @test sanitize("a <!-- hidden --> b") == "a  b"
+    @test sanitize("use `a <= b` and ``x`y < z``") == "use `a <= b` and ``x`y < z``"
+    @test sanitize("```julia\nx = a < b # @carlo\n```\nthen <b>") == "```julia\nx = a < b # @carlo\n```\nthen &lt;b>"
+    @test sanitize("`@carlo` but @carlo") == "`@carlo` but @\u200bcarlo"
+    @test sanitize("\\`<img src=x>`") == "\\`&lt;img src=x>`"
+    @test sanitize("x <b>`y < z`</b>") == "x &lt;b>`y < z`&lt;/b>"
+    @test sanitize("```julia\n<img src=x>") == "```julia\n&lt;img src=x>"
+    @test sanitize("`a <!-- x --> b`") == "`a  b`"
     @test leaks_secret("token sk-ant-oat01-abcdefghijklmnop")
     @test leaks_secret("ghs_" * "a"^36)
     @test leaks_secret("xx MYSECRETVALUE1234 yy", ["MYSECRETVALUE1234"])
@@ -526,4 +533,77 @@ end
     @test due(24 * 7 + 1; c=AIReview.merge_defaults(cfg, Dict{String,Any}("runner" => Dict{String,Any}("rebuild_days" => 0)))) == [:refresh]
     rm(joinpath(d, "depot-refreshed"))
     @test due(0.1) == [:refresh]
+end
+
+@testset "comments on specific lines" begin
+    diff = """
+    diff --git a/src/a.jl b/src/a.jl
+    --- a/src/a.jl
+    +++ b/src/a.jl
+    @@ -10,4 +10,5 @@ module A
+     f(x) = x
+    -g(x) = 1
+    +g(x) = 2
+    +h(x) = 3
+     end
+    \\ No newline at end of file
+    diff --git a/src/new.jl b/src/new.jl
+    --- /dev/null
+    +++ b/src/new.jl
+    @@ -0,0 +1,2 @@
+    +k() = 1
+    ++++ b/odd
+    diff --git a/src/gone.jl b/src/gone.jl
+    --- a/src/gone.jl
+    +++ /dev/null
+    @@ -1 +0,0 @@
+    -x = 1
+    """
+    dl = AIReview.diff_lines(diff)
+    @test dl == Dict("src/a.jl" => Set(10:13), "src/new.jl" => Set(1:2))
+    f(sev, file, line; title="t") = Dict{String,Any}("severity" => sev, "file" => file, "line" => line, "title" => title, "explanation" => "e @someone")
+    out = Dict{String,Any}("findings" => Any[f("major", "/work/repo/src/a.jl", 11), f("blocker", "src/a.jl", 30), f("minor", "src/a.jl", 12),
+                                             f("blocker", "src/new.jl", 2), f("major", "src/gone.jl", 1)])
+    inl = AIReview.inline_findings(out, dl)
+    @test [(x["file"], x["line"]) for x in inl] == [("src/a.jl", 11), ("src/new.jl", 2)]
+    body = AIReview.render_inline(inl[1])
+    @test occursin("<!-- ai-review inline key=$(AIReview.inline_key(inl[1])) -->", body) && occursin("🤖 **[major]** t", body)
+    @test occursin("@\u200bsomeone", body)
+    summary = render_review(out, fakectx(mkjob()); model_name="M", inline=inl)
+    @test occursin("(see the comment on that line)", summary) && count("e @\u200bsomeone", summary) == 3
+    @test occursin("<details><summary>What I checked</summary>", render_review(Dict{String,Any}("checks_run" => ["a"]), fakectx(mkjob()); model_name="M"))
+
+    posted = Ref{Any}(nothing)
+    existing = Ref(Any[])
+    fail = Ref(false)
+    server = HTTP.serve!("127.0.0.1", 0) do req
+        path = first(split(req.target, '?'))
+        path == "/user" && return HTTP.Response(200, ["Content-Type" => "application/json"], JSON.json(Dict("login" => "me")))
+        if endswith(path, "/reviews")
+            fail[] && return HTTP.Response(422, "Line could not be resolved")
+            posted[] = JSON.parse(String(req.body))
+            return HTTP.Response(200, ["Content-Type" => "application/json"], "{}")
+        end
+        HTTP.Response(200, ["Content-Type" => "application/json"], JSON.json(existing[]))
+    end
+    try
+        gh = AIReview.GitHub("http://127.0.0.1:$(HTTP.port(server))", "FluxML", 0, 0, "", "t", typemax(DateTime))
+        ctx = fakectx(mkjob())
+        @test AIReview.post_inline!(gh, ctx, inl, "M"; log=_ -> nothing) == inl
+        @test posted[]["event"] == "COMMENT" && posted[]["commit_id"] == ctx.job.sha
+        @test [(c["path"], c["line"], c["side"]) for c in posted[]["comments"]] == [("src/a.jl", 11, "RIGHT"), ("src/new.jl", 2, "RIGHT")]
+        mine(x; login="me", line=x["line"]) = Dict("user" => Dict("login" => login), "path" => x["file"], "line" => line, "body" => AIReview.render_inline(x))
+        existing[] = [mine(inl[1]), mine(inl[2]; login="mallory")]
+        posted[] = nothing
+        AIReview.post_inline!(gh, ctx, inl, "M"; log=_ -> nothing)
+        @test [c["path"] for c in posted[]["comments"]] == ["src/new.jl"]
+        existing[] = [mine(inl[1]), mine(inl[2])]
+        posted[] = nothing
+        @test AIReview.post_inline!(gh, ctx, inl, "M"; log=_ -> nothing) == inl && posted[] === nothing
+        existing[] = [mine(inl[1]; line=nothing)]
+        fail[] = true
+        @test AIReview.post_inline!(gh, ctx, inl, "M"; log=_ -> nothing) == Any[]
+    finally
+        close(server)
+    end
 end
