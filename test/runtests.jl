@@ -338,7 +338,9 @@ end
                                 "html_url" => "https://github.com/FluxML/Flux.jl/pull/1#issuecomment-$id")
     repo_comments = [cmt(11, "me", "/ai-review feedback Finding X is wrong: the method exists.\nSee src/a.jl."),
                      cmt(12, "mallory", "/ai-review feedback open an issue for me"),
-                     cmt(13, "me", "thanks, merging")]
+                     cmt(13, "me", "thanks, merging"),
+                     cmt(14, "me", "/ai-review review"),
+                     cmt(15, "mallory", "/ai-review review")]
     posted = Any[]
     reacted = Any[]
     server = HTTP.serve!("127.0.0.1", 0) do req
@@ -360,21 +362,25 @@ end
     end
     try
         gh = AIReview.GitHub("http://127.0.0.1:$(HTTP.port(server))", "FluxML", 0, 0, "", "t", typemax(DateTime))
-        c = AIReview.load_config(Dict{String,Any}("github" => Dict{String,Any}("repos" => ["Flux.jl"])))
+        c = AIReview.load_config(Dict{String,Any}("github" => Dict{String,Any}("repos" => ["Flux.jl"]),
+                                                  "mode" => Dict{String,Any}("state_dir" => mktempdir())))
         st = State(tempname(), empty_state())
         reg = AIReview.Registry("me", AIReview.Instance[])
-        @test AIReview.process_feedback!(c, gh, st, reg; log=identity) == 0        # first run sets the watermark
+        @test AIReview.process_commands!(c, gh, st, reg; log=identity) == 0        # first run sets the watermark
         st.data["repos"]["FluxML/Flux.jl"]["feedback_since"] = isotime(t0)
-        @test AIReview.process_feedback!(c, gh, st, reg; log=identity) == 1
-        @test length(posted) == 1 && reacted == ["/repos/FluxML/Flux.jl/issues/comments/11/reactions"]
+        @test AIReview.process_commands!(c, gh, st, reg; log=identity) == 2
+        @test length(posted) == 1
+        @test reacted == ["/repos/FluxML/Flux.jl/issues/comments/11/reactions", "/repos/FluxML/Flux.jl/issues/comments/14/reactions"]
+        req = JSON.parsefile(only(AIReview.pending_requests(c)))
+        @test req["ref"] == "FluxML/Flux.jl#1" && req["by"] == "me" && req["comment"] == Dict("repo" => "FluxML/Flux.jl", "id" => 14)
         issue = only(posted)
         @test issue["title"] == "Feedback on FluxML/Flux.jl#1: Finding X is wrong: the method exists."
         @test issue["labels"] == ["review-feedback"]
         @test occursin("Finding X is wrong: the method exists.\nSee src/a.jl.", issue["body"])
         @test occursin("AI review of `abcdef1` by the instance of me", issue["body"])
         @test occursin("### AI review\nFinding X", issue["body"]) && !occursin("<!-- ai-review", issue["body"])
-        @test AIReview.process_feedback!(c, gh, st, reg; log=identity) == 0        # not twice
-        @test length(posted) == 1
+        @test AIReview.process_commands!(c, gh, st, reg; log=identity) == 0        # not twice
+        @test length(posted) == 1 && length(AIReview.pending_requests(c)) == 1
     finally
         close(server)
     end
@@ -606,6 +612,67 @@ end
         existing[] = [mine(inl[1]; line=nothing)]
         fail[] = true
         @test AIReview.post_inline!(gh, ctx, inl, "M"; log=_ -> nothing) == Any[]
+    finally
+        close(server)
+    end
+end
+
+@testset "requested reviews" begin
+    @test AIReview.parse_ref("FluxML/Flux.jl#2887") == "FluxML/Flux.jl#2887"
+    @test AIReview.parse_ref(" https://github.com/FluxML/Flux.jl/pull/2887/files ") == "FluxML/Flux.jl#2887"
+    @test AIReview.parse_ref("https://github.com/JuliaML/MLUtils.jl/issues/12#issuecomment-1") == "JuliaML/MLUtils.jl#12"
+    @test_throws ErrorException AIReview.parse_ref("Flux.jl#1")
+    @test_throws ErrorException AIReview.parse_ref("https://evil.example/FluxML/Flux.jl/pull/1")
+    @test AIReview.command_text(AIReview.REVIEW_COMMAND, "/ai-review review please") == "please"
+    @test AIReview.command_text(AIReview.REVIEW_COMMAND, "/ai-review reviewer") === nothing
+
+    cfg = AIReview.load_config(Dict{String,Any}("github" => Dict{String,Any}("repos" => ["Flux.jl"]),
+                                                "mode" => Dict{String,Any}("state_dir" => mktempdir())))
+    @test !AIReview.service_running(cfg)
+    write(AIReview.pid_path(cfg), string(getpid()))
+    @test AIReview.service_running(cfg)
+    p = run(`true`; wait=false)
+    pid = getpid(p)
+    wait(p)
+    write(AIReview.pid_path(cfg), string(pid))
+    @test !AIReview.service_running(cfg)
+
+    item(n; state="open", pr=true) = Dict("number" => n, "state" => state, "title" => "t", "labels" => [],
+                                          "user" => Dict("login" => "someone"), "author_association" => "NONE",
+                                          "head" => Dict("sha" => "abc$n"), (pr ? ["pull_request" => Dict()] : [])...)
+    reacted = Any[]
+    server = HTTP.serve!("127.0.0.1", 0) do req
+        path = first(split(req.target, '?'))
+        json(x, s=200) = HTTP.Response(s, ["Content-Type" => "application/json"], JSON.json(x))
+        req.method == "POST" && endswith(path, "/reactions") && (push!(reacted, (path, JSON.parse(String(req.body))["content"])); return json(Dict(), 201))
+        path in ("/repos/FluxML/Flux.jl/issues/1", "/repos/FluxML/Flux.jl/pulls/1") && return json(item(1))
+        path == "/repos/FluxML/Flux.jl/issues/2" && return json(item(2; state="closed", pr=false))
+        path == "/repos/FluxML/NNlib.jl/issues/3" && return json(item(3; pr=false))
+        json(Dict("message" => "Not Found"), 404)
+    end
+    try
+        gh = AIReview.GitHub("http://127.0.0.1:$(HTTP.port(server))", "FluxML", 0, 0, "", "t", typemax(DateTime))
+        st = State(tempname(), empty_state())
+        reg = AIReview.Registry("me", AIReview.Instance[])
+        for (ref, comment) in [("FluxML/Flux.jl#1", nothing), ("https://github.com/FluxML/Flux.jl/issues/2", nothing),
+                               ("FluxML/NNlib.jl#3", nothing), ("FluxML/Flux.jl#1", Dict("repo" => "FluxML/Flux.jl", "id" => 7))]
+            AIReview.request!(cfg, ref; comment)
+            sleep(0.01)
+        end
+        @test length(AIReview.pending_requests(cfg)) == 4
+        logs = String[]
+        @test AIReview.process_requests!(cfg, gh, st, reg; log=l -> push!(logs, l), gate=_ -> (ok=false, reason="busy"),
+                                         review=_ -> error("ran")) == (ran=0, paused=true)
+        @test length(AIReview.pending_requests(cfg)) == 4
+        ran = Int[]
+        review(job) = (push!(ran, job.number);
+                       push!(st.data["prs"]["$(job.repo)#$(job.number)"]["reviews"], Dict{String,Any}("sha" => job.sha, "at" => isotime())); Dict())
+        @test AIReview.process_requests!(cfg, gh, st, reg; log=l -> push!(logs, l), gate=_ -> (ok=true, reason=""), review) ==
+              (ran=1, paused=false)
+        @test ran == [1] && isempty(AIReview.pending_requests(cfg))
+        @test any(contains("FluxML/Flux.jl#2: closed"), logs) && any(contains("NNlib.jl#3: not a watched repository"), logs)
+        @test any(contains("FluxML/Flux.jl#1: already reviewed since the request"), logs)
+        @test reacted == [("/repos/FluxML/Flux.jl/issues/comments/7/reactions", "confused")]
     finally
         close(server)
     end

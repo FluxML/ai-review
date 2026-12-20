@@ -37,6 +37,22 @@ JuliaGraphs/GraphNeuralNetworks.jl.
 - **Rules**: package-specific review rules belong in that package's `AGENTS.md`, which the
   bot reads from the base branch.
 
+## Asking for a review
+
+To have a PR reviewed or an issue triaged now, for example one open before the bot started,
+a draft, or a PR you want looked at again:
+
+- comment `/ai-review review` on it, or
+- on the bot's machine, run `bin/ai-review trigger FluxML/Flux.jl#2887` (or the link of the
+  PR or issue; several at once are fine).
+
+The running service picks up a comment at its next poll (within 10 minutes) and reacts 👀;
+`trigger` starts within 15 seconds, or after the reviews already running. A requested review
+skips the quiet period and the other selection rules, but not the budget gate or the security
+check of outsiders' code. It is not run for closed threads or repositories the bot does not
+watch, nor when the same commit was reviewed after the request; the comment then gets a 😕.
+As with feedback, only the instance owner's comments count.
+
 ## Feedback on a review
 
 When a review or triage gets something wrong, reply on the PR or issue with a comment that
@@ -141,6 +157,9 @@ Optional, as root:
 
 - `bin/ai-review status --probe`: usage, the bot's estimated share, whether it is paused.
 - `journalctl --user -u ai-review -f`: what it is doing.
+- `bin/ai-review trigger REF...`: review or triage these now, through the running service
+  (see [Asking for a review](#asking-for-a-review)). `bin/ai-review review REF` instead runs
+  one review in the foreground, in shadow mode.
 - State, logs and shadow reviews live in `~/.local/state/ai-review`.
 - With `mode.post = false` (shadow mode) reviews go to files, and to `mode.shadow_repo` if
   set, for grading before anything is posted publicly.

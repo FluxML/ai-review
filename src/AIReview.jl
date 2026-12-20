@@ -9,6 +9,7 @@ include("github.jl")
 include("select.jl")
 include("coordination.jl")
 include("feedback.jl")
+include("requests.jl")
 include("screen.jl")
 include("routing.jl")
 include("checkout.jl")
@@ -328,9 +329,9 @@ function poll_once(cfg; log=logline)
     cfg = with_repos(cfg, resolve_repos(cfg, gh))
     reg = load_registry(cfg, gh; log)
     try
-        process_feedback!(cfg, gh, st, reg; log)
+        process_commands!(cfg, gh, st, reg; log)
     catch e
-        log("feedback scan failed: " * sprint(showerror, e))
+        log("command scan failed: " * sprint(showerror, e))
     end
     jobs = select_jobs(cfg, gh, st; log, reg)
     save!(st)
@@ -394,6 +395,8 @@ function serve(cfg; log=logline)
     end
     repos = cfg["github"]["repos"] == ["*"] ? "all non-archived $(cfg["github"]["org"]) repos" : join(cfg["github"]["repos"], ", ")
     log("ai-review started: $repos; posting $(cfg["mode"]["post"] ? "on, as the $(cfg["github"]["post_as"] == "app" ? "GitHub App" : "maintainer's account")" : "off (shadow)")")
+    write(pid_path(cfg), string(getpid()))
+    atexit(() -> rm(pid_path(cfg); force=true))
     while true
         try
             upkeep!(cfg; log)
@@ -405,15 +408,14 @@ function serve(cfg; log=logline)
         catch e
             log("poll failed: " * sprint(showerror, e))
         end
-        sleep(60 * cfg["mode"]["poll_minutes"])
+        wait_for_requests(cfg, 60 * cfg["mode"]["poll_minutes"]; log)
     end
 end
 
-"Build a job for one PR or issue by reference, e.g. \"FluxML/Flux.jl#2902\"."
+"Build a job for one PR or issue by reference, e.g. \"FluxML/Flux.jl#2902\" or its link."
 function job_for(cfg, gh, ref)
-    m = match(r"^([\w.-]+/[\w.-]+)#(\d+)$", ref)
-    m === nothing && error("expected OWNER/REPO#NUMBER, got $ref")
-    repo, n = m.captures[1], parse(Int, m.captures[2])
+    repo, n = split(parse_ref(ref), '#')
+    n = parse(Int, n)
     it = ghget(gh, "/repos/$repo/issues/$n")
     if haskey(it, "pull_request")
         pr = ghget(gh, "/repos/$repo/pulls/$n")
@@ -427,6 +429,8 @@ end
 function review_one(cfg, ref; log=logline, keep=false)
     cfg = merge_defaults(cfg, Dict{String,Any}("mode" => Dict{String,Any}("post" => false)))
     st = load_state(state_path(cfg))
+    # The running service owns the state file: work on a copy, whose cost the ledger then misses.
+    service_running(cfg) && (st = State(tempname(), st.data))
     gh = GitHub(cfg)
     job = job_for(cfg, gh, ref)
     key = "$(job.repo)#$(job.number)"
@@ -455,16 +459,27 @@ function main(args=ARGS)
         usage: ai-review COMMAND
           serve            poll forever (what the systemd service runs)
           poll             one polling round
-          review REF       review or triage OWNER/REPO#N now, in shadow mode (add --keep to keep the work folder)
+          trigger REF...   ask the running service to review or triage these now, posting as usual
+          review REF       review or triage one now, in shadow mode (add --keep to keep the work folder)
           status [--probe] usage and budget (--probe asks Claude for fresh numbers)
           setup            create the internal network and start the package proxy
           refresh          update the shared Julia depot (serve also does it daily)
           build            rebuild the container images on fresh base images (serve also does it weekly)
+        REF is OWNER/REPO#N or the link of a PR or issue.
         config: \$AI_REVIEW_CONFIG or ~/.config/ai-review/config.toml""")
     cfg = load_config(path)
     cmd == "serve" && return serve(cfg)
     cmd == "poll" && return poll_once(cfg)
     cmd == "review" && return review_one(cfg, args[2]; keep="--keep" in args)
+    if cmd == "trigger"
+        length(args) >= 2 || error("usage: ai-review trigger REF...")
+        refs = parse_ref.(args[2:end])
+        foreach(r -> request!(cfg, r), refs)
+        println("queued ", join(refs, ", "), ". ", service_running(cfg) ?
+                "The service starts within $(REQUEST_TICK_SECONDS) s, or after the reviews it is running; follow it with `journalctl --user -u ai-review -f`." :
+                "The service is not running: the requests wait until it starts.")
+        return
+    end
     cmd == "status" && return status(cfg; probe="--probe" in args)
     cmd == "setup" && return ensure_proxy(cfg)
     if cmd == "refresh"
