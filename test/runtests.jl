@@ -455,3 +455,25 @@ end
     @test occursin("judged it **suspicious**", note) && occursin("`src/a.jl:13`: reads GITHUB_TOKEN", note)
     @test JSON.parse(read(joinpath(AIReview.PROMPTS, "screen-schema.json"), String))["required"] == ["verdict", "summary", "concerns"]
 end
+
+@testset "sandbox hardening" begin
+    default = JSON.parse("""{"defaultAction": "SCMP_ACT_ERRNO", "syscalls": [
+        {"names": ["read", "clone", "clone3", "unshare", "mount"], "action": "SCMP_ACT_ALLOW"},
+        {"names": ["setns"], "action": "SCMP_ACT_ERRNO", "errnoRet": 1}]}""")
+    rules = AIReview.tightened_seccomp(default)["syscalls"]
+    @test rules[1]["names"] == ["read"]
+    @test !any(r -> r["names"] == ["setns"], rules)
+    clone = only(filter(r -> r["names"] == ["clone"], rules))
+    @test clone["action"] == "SCMP_ACT_ALLOW" && only(clone["args"])["value"] == 0x7E020000
+    @test only(filter(r -> r["names"] == ["clone3"], rules))["errnoRet"] == 38
+    @test "unshare" in rules[end]["names"] && "setns" in rules[end]["names"] && rules[end]["action"] == "SCMP_ACT_ERRNO"
+    @test default["syscalls"][1]["names"] == ["read", "clone", "clone3", "unshare", "mount"]
+
+    d = mktempdir(); write(joinpath(d, "x"), "y"^5000)
+    disk(free, job) = AIReview.merge_defaults(cfg, Dict{String,Any}("runner" => Dict{String,Any}("min_free_gb" => free, "max_job_gb" => job)))
+    @test occursin("free disk space", AIReview.disk_problem(disk(10^9, 50), d))
+    @test occursin("passed 0 GB", AIReview.disk_problem(disk(0, 0), d))
+    @test AIReview.disk_problem(disk(0, 50), d) === nothing
+    text, code, _, why = AIReview.guarded_capture(disk(10^9, 50), `sleep 1`, "air-none", d; every=0.2)
+    @test code == 0 && occursin("free disk space", why)
+end

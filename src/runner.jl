@@ -11,11 +11,90 @@ shared_depot(cfg) = mkpath(joinpath(cache_dir(cfg), "depot"))
 
 # Code runs as an unprivileged user (a sub-UID on the host) with no capabilities. GPU runs
 # cannot have a read-only root: NVIDIA's CDI hooks write into it before the container starts.
-function sandbox_flags(name; gpu=false)
+function sandbox_flags(cfg, name; gpu=false)
     flags = ["--rm", "--name", name, "--user=1000:1000", "--cap-drop=all", "--security-opt=no-new-privileges",
-             "--tmpfs=/tmp:rw,size=4g,mode=1777", "--pids-limit=4096"]
+             "--security-opt=seccomp=$(sandbox_seccomp(cfg))", "--tmpfs=/tmp:rw,size=4g,mode=1777", "--pids-limit=4096"]
     gpu ? push!(flags, "--device=nvidia.com/gpu=all") : push!(flags, "--read-only")
     return flags
+end
+
+const SECCOMP_DEFAULTS = ["/etc/containers/seccomp.json", "/usr/share/containers/seccomp.json"]
+# Podman's default lets any container create namespaces, mount and use the kernel keyring
+# (for nested containers). Code in the sandbox needs none of it, and user namespaces are
+# the usual way into kernel bugs.
+const DENIED_SYSCALLS = ["unshare", "setns", "mount", "umount", "umount2", "pivot_root", "mount_setattr",
+                         "move_mount", "open_tree", "fsopen", "fsconfig", "fsmount", "fspick",
+                         "open_by_handle_at", "name_to_handle_at", "keyctl", "add_key", "request_key",
+                         "bpf", "userfaultfd", "perf_event_open"]
+const CLONE_NAMESPACE_FLAGS = 0x7E020000
+
+"Podman's default seccomp profile without the calls above, and `clone` only without namespace flags, as in Docker's."
+function tightened_seccomp(default::AbstractDict)
+    p = deepcopy(default)
+    drop = Set([DENIED_SYSCALLS; "clone"; "clone3"])
+    rules = Any[]
+    for s in p["syscalls"]
+        s["names"] = filter(n -> !(n in drop), s["names"])
+        isempty(s["names"]) || push!(rules, s)
+    end
+    push!(rules, Dict("names" => ["clone"], "action" => "SCMP_ACT_ALLOW",
+                      "args" => [Dict("index" => 0, "value" => CLONE_NAMESPACE_FLAGS, "valueTwo" => 0, "op" => "SCMP_CMP_MASKED_EQ")]))
+    push!(rules, Dict("names" => ["clone3"], "action" => "SCMP_ACT_ERRNO", "errnoRet" => 38))   # ENOSYS: glibc falls back to clone
+    push!(rules, Dict("names" => DENIED_SYSCALLS, "action" => "SCMP_ACT_ERRNO", "errnoRet" => 1))
+    p["syscalls"] = rules
+    return p
+end
+
+const SECCOMP_WRITTEN = Ref(false)
+
+function sandbox_seccomp(cfg; defaults=SECCOMP_DEFAULTS)
+    path = joinpath(state_dir(cfg), "seccomp-sandbox.json")
+    SECCOMP_WRITTEN[] && isfile(path) && return path
+    i = findfirst(isfile, defaults)
+    i === nothing && error("no seccomp profile to start from in $(join(defaults, " or "))")
+    write(path, JSON.json(tightened_seccomp(JSON.parse(read(defaults[i], String)))))
+    SECCOMP_WRITTEN[] = true
+    return path
+end
+
+"Why a sandbox writing into `workdir` must stop, or `nothing`."
+function disk_problem(cfg, workdir)
+    r = cfg["runner"]
+    Base.Filesystem.diskstat(workdir).available < r["min_free_gb"] * 2^30 &&
+        return "free disk space fell below $(r["min_free_gb"]) GB"
+    used = dir_bytes(workdir)
+    used !== nothing && used > r["max_job_gb"] * 2^30 && return "the review's files passed $(r["max_job_gb"]) GB"
+    return nothing
+end
+
+function dir_bytes(dir)
+    # Sandboxed files belong to sub-UIDs and may be unreadable to us outside `podman unshare`.
+    podman = Sys.islinux() && Sys.which("podman") !== nothing
+    cmd = podman ? `podman unshare du -sb $dir` : Sys.islinux() ? `du -sb $dir` : `du -sk $dir`
+    n = tryparse(Int, first(split(read(pipeline(ignorestatus(cmd); stderr=devnull), String) * " x")))
+    return n === nothing || Sys.islinux() ? n : 1024n
+end
+
+"`capture`, killing container `name` if `disk_problem` finds one. Returns (text, code, seconds, problem)."
+function guarded_capture(cfg, cmd, name, workdir; every=15, kw...)
+    done, why = Ref(false), Ref{Union{Nothing,String}}(nothing)
+    @async while !done[]
+        sleep(every)
+        done[] && break
+        why[] = disk_problem(cfg, workdir)
+        why[] === nothing && continue
+        try
+            run(pipeline(ignorestatus(`podman kill $name`); stdout=devnull, stderr=devnull))
+        catch
+        end
+        break
+    end
+    text, code, dt = try
+        capture(cmd; kw...)
+    finally
+        done[] = true
+    end
+    return text, code, dt, why[]
 end
 
 const DEPOT_ENV = ["-e", "JULIA_DEPOT_PATH=/depot/review:/depot/shared:", "-e", "JULIA_LOAD_PATH=@:@tools:@stdlib",
@@ -99,9 +178,11 @@ function install_deps(cfg, workdir; log=println)
                                       "--cpus=$(r["cpus"])", "--memory=$(r["memory"])"])
     net = ["--network=$NETWORK", "-e", "HTTPS_PROXY=$PROXY_URL", "-e", "HTTP_PROXY=$PROXY_URL",
            "-e", "JULIA_PKG_SERVER=$(r["julia_pkg_server"])", "-e", "JULIA_PKG_PRECOMPILE_AUTO=0"]
-    out, code, dt = capture(`podman run $(sandbox_flags("air-install-$tag")) $net $common
-                             --timeout=$(r["install_timeout_seconds"]) $(r["runner_image"]) julia --startup-file=no -e $script`)
-    log("install: exit $code after $(round(Int, dt)) s")
+    out, code, dt, why = guarded_capture(cfg, `podman run $(sandbox_flags(cfg, "air-install-$tag")) $net $common
+                             --timeout=$(r["install_timeout_seconds"]) $(r["runner_image"]) julia --startup-file=no -e $script`,
+                             "air-install-$tag", workdir)
+    log("install: exit $code after $(round(Int, dt)) s" * (why === nothing ? "" : ", stopped: $why"))
+    why === nothing || return false, out * "\nStopped: $why."
     code == 0 || return false, out
     pre = """
         using Pkg
@@ -109,11 +190,11 @@ function install_deps(cfg, workdir; log=println)
             isdir(p) && (Pkg.activate(p); Pkg.precompile())
         end
         """
-    out2, code2, dt2 = capture(`podman run $(sandbox_flags("air-precompile-$tag")) --network=none $common
+    out2, code2, dt2, why2 = guarded_capture(cfg, `podman run $(sandbox_flags(cfg, "air-precompile-$tag")) --network=none $common
                                 -e JULIA_PKG_OFFLINE=true --timeout=$(r["install_timeout_seconds"])
-                                $(r["runner_image"]) julia --startup-file=no -e $pre`)
-    log("precompile: exit $code2 after $(round(Int, dt2)) s")
-    return code2 == 0, out * out2
+                                $(r["runner_image"]) julia --startup-file=no -e $pre`, "air-precompile-$tag", workdir)
+    log("precompile: exit $code2 after $(round(Int, dt2)) s" * (why2 === nothing ? "" : ", stopped: $why2"))
+    return code2 == 0 && why2 === nothing, out * out2 * (why2 === nothing ? "" : "\nStopped: $why2.")
 end
 
 "The `run` tool: execute `args[\"code\"]` in a sandbox. Returns (text, iserror)."
@@ -142,11 +223,13 @@ function run_code(cfg, workdir, args; log=println)
     pin = isempty(r["cpuset"]) || !cpuset_delegated() ? String[] : ["--cpuset-cpus=$(r["cpuset"])"]
     limits = ["--network=none", "--cpus=$(r["cpus"])", pin..., "--memory=$(r["memory"])",
               "--timeout=$timeout", "-e", "JULIA_NUM_THREADS=$(r["cpus"])", "-e", "JULIA_PKG_OFFLINE=true"]
-    cmd = `podman run $(sandbox_flags("air-run-$(basename(workdir))-$k"; gpu)) $limits $DEPOT_ENV $mounts -w /work/run
+    name = "air-run-$(basename(workdir))-$k"
+    cmd = `podman run $(sandbox_flags(cfg, name; gpu)) $limits $DEPOT_ENV $mounts -w /work/run
            $(r["runner_image"]) julia --startup-file=no --project=/work/$checkout /work/run/script.jl`
-    out, code, dt = capture(cmd)
-    log("run $k ($checkout$(gpu ? ", gpu" : "")): exit $code after $(round(Int, dt)) s")
-    status = code == 0 ? "exit 0" :
+    out, code, dt, why = guarded_capture(cfg, cmd, name, workdir)
+    log("run $k ($checkout$(gpu ? ", gpu" : "")): exit $code after $(round(Int, dt)) s" * (why === nothing ? "" : ", stopped: $why"))
+    status = why !== nothing ? "stopped: $why" :
+             code == 0 ? "exit 0" :
              dt >= timeout ? "killed at the $(timeout) s time limit" :
              code == 137 ? "killed, probably at the $(r["memory"]) memory limit" : "exit $code"
     return "[$status, $(round(dt; digits=1)) s wall time]\n$out", code != 0
@@ -219,7 +302,7 @@ function refresh_depot(cfg; log=println)
         using CUDA
         CUDA.functional() ? CUDA.precompile_runtime() : @warn "CUDA is not functional in the refresh container"
         """)
-    out, code, dt = capture(`podman run $(sandbox_flags("air-refresh"; gpu=r["gpu"])) --network=$NETWORK
+    out, code, dt = capture(`podman run $(sandbox_flags(cfg, "air-refresh"; gpu=r["gpu"])) --network=$NETWORK
                              -e HTTPS_PROXY=$PROXY_URL -e HTTP_PROXY=$PROXY_URL -e JULIA_PKG_SERVER=$(r["julia_pkg_server"])
                              -e JULIA_DEPOT_PATH=/depot/shared: -e HOME=/tmp $mounts --cpus=$(r["cpus"]) --memory=$(r["memory"])
                              $(r["runner_image"]) julia --startup-file=no -e $script`; limit=8000)
