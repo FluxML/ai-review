@@ -3,32 +3,32 @@
   "additionalProperties": false,
   "required": ["summary", "kind", "duplicates", "already_fixed", "reproduction", "likely_location", "missing_information", "labels"],
   "properties": {
-    "summary": {"type": "string", "maxLength": 600},
+    "summary": {"type": "string", "maxLength": 2000},
     "kind": {"type": "string", "enum": ["bug", "performance", "feature", "documentation", "question", "other"]},
     "duplicates": {
       "type": "array", "maxItems": 5,
       "items": {"type": "object", "additionalProperties": false, "required": ["number", "reason"],
-                "properties": {"number": {"type": "integer"}, "reason": {"type": "string", "maxLength": 300}}}
+                "properties": {"number": {"type": "integer"}, "reason": {"type": "string", "maxLength": 500}}}
     },
     "already_fixed": {
       "type": "object", "additionalProperties": false, "required": ["status"],
-      "properties": {"status": {"type": "string", "enum": ["yes", "no", "unknown"]}, "details": {"type": "string", "maxLength": 600}}
+      "properties": {"status": {"type": "string", "enum": ["yes", "no", "unknown"]}, "details": {"type": "string", "maxLength": 2000}}
     },
     "reproduction": {
       "type": "object", "additionalProperties": false, "required": ["status"],
       "properties": {
         "status": {"type": "string", "enum": ["reproduced", "not_reproduced", "not_attempted", "not_allowed"]},
-        "details": {"type": "string", "maxLength": 1500},
-        "script": {"type": "string", "maxLength": 4000}
+        "details": {"type": "string", "maxLength": 4000},
+        "script": {"type": "string", "maxLength": 8000}
       }
     },
     "likely_location": {
       "type": "array", "maxItems": 5,
       "items": {"type": "object", "additionalProperties": false, "required": ["file", "why"],
-                "properties": {"file": {"type": "string"}, "line": {"type": "integer"}, "why": {"type": "string", "maxLength": 400}}}
+                "properties": {"file": {"type": "string"}, "line": {"type": "integer"}, "why": {"type": "string", "maxLength": 1000}}}
     },
-    "missing_information": {"type": "array", "maxItems": 5, "items": {"type": "string", "maxLength": 300}},
+    "missing_information": {"type": "array", "maxItems": 5, "items": {"type": "string", "maxLength": 500}},
     "labels": {"type": "array", "maxItems": 4, "items": {"type": "string"}},
-    "suggested_fix": {"type": "string", "maxLength": 800}
+    "suggested_fix": {"type": "string", "maxLength": 3000}
   }
 }

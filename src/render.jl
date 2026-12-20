@@ -1,6 +1,6 @@
 # Every comment starts with a marker: `marker()` in coordination.jl adds what it covers.
 const COMMENT_MARKER = "<!-- ai-review"
-const MAX_COMMENT = 15000
+const MAX_COMMENT = 60000
 const ALLOWED_HOSTS = r"^(?:[a-z0-9-]+\.)*(?:github\.com|githubusercontent\.com|julialang\.org|fluxml\.ai|juliahub\.com)$"i
 
 const SECRET_PATTERNS = [
