@@ -455,3 +455,43 @@ end
     @test occursin("judged it **suspicious**", note) && occursin("`src/a.jl:13`: reads GITHUB_TOKEN", note)
     @test JSON.parse(read(joinpath(AIReview.PROMPTS, "screen-schema.json"), String))["required"] == ["verdict", "summary", "concerns"]
 end
+
+@testset "sandbox hardening" begin
+    default = JSON.parse("""{"defaultAction": "SCMP_ACT_ERRNO", "syscalls": [
+        {"names": ["read", "clone", "clone3", "unshare", "mount"], "action": "SCMP_ACT_ALLOW"},
+        {"names": ["setns"], "action": "SCMP_ACT_ERRNO", "errnoRet": 1}]}""")
+    rules = AIReview.tightened_seccomp(default)["syscalls"]
+    @test rules[1]["names"] == ["read"]
+    @test !any(r -> r["names"] == ["setns"], rules)
+    clone = only(filter(r -> r["names"] == ["clone"], rules))
+    @test clone["action"] == "SCMP_ACT_ALLOW" && only(clone["args"])["value"] == 0x7E020000
+    @test only(filter(r -> r["names"] == ["clone3"], rules))["errnoRet"] == 38
+    @test "unshare" in rules[end]["names"] && "setns" in rules[end]["names"] && rules[end]["action"] == "SCMP_ACT_ERRNO"
+    @test default["syscalls"][1]["names"] == ["read", "clone", "clone3", "unshare", "mount"]
+
+    d = mktempdir(); write(joinpath(d, "x"), "y"^5000)
+    disk(free, job) = AIReview.merge_defaults(cfg, Dict{String,Any}("runner" => Dict{String,Any}("min_free_gb" => free, "max_job_gb" => job)))
+    @test occursin("free disk space", AIReview.disk_problem(disk(10^9, 50), d))
+    @test occursin("passed 0 GB", AIReview.disk_problem(disk(0, 0), d))
+    @test AIReview.disk_problem(disk(0, 50), d) === nothing
+    text, code, _, why = AIReview.guarded_capture(disk(10^9, 50), `sleep 1`, "air-none", d; every=0.2)
+    @test code == 0 && occursin("free disk space", why)
+end
+
+@testset "CI without check runs" begin
+    server = HTTP.serve!("127.0.0.1", 0) do req
+        path = first(split(req.target, '?'))
+        endswith(path, "/check-runs") && return HTTP.Response(403, "Resource not accessible by personal access token")
+        body = endswith(path, "/actions/runs") ?
+            Dict("workflow_runs" => [Dict("name" => "CI", "status" => "completed", "conclusion" => "failure")]) :
+            Dict("statuses" => [Dict("context" => "buildkite/flux", "state" => "success", "description" => "Passed")])
+        HTTP.Response(200, ["Content-Type" => "application/json"], JSON.json(body))
+    end
+    try
+        gh = AIReview.GitHub("http://127.0.0.1:$(HTTP.port(server))", "FluxML", 0, 0, "", "t", typemax(DateTime))
+        @test AIReview.ci_summary(gh, "FluxML/Flux.jl", "s1") ==
+              "- workflow `CI`: completed, failure\n- status `buildkite/flux`: success — Passed"
+    finally
+        close(server)
+    end
+end
