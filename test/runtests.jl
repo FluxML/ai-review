@@ -103,6 +103,10 @@ end
     @test occursin("possible regression", body) && occursin("```julia", body)
     @test occursin("commit `abcdef1`\n<sub>Claude Sonnet 5.5, 9 turns, 1 code run</sub>\n", body)
     @test !occursin("Assisted by", body) && endswith(body, "</details>\n")
+    v = render_review(Dict{String,Any}("verdict" => "One **major** problem:\n`f` overflows.", "summary" => "- a\n- b\n\nmore"),
+                      fakectx(mkjob()); model_name="M")
+    @test occursin("</sub>\n\n**One major problem: `f` overflows.**\n\n- a\n- b\n\nmore\n", v)
+    @test !occursin("**\n\n\n", render_review(Dict{String,Any}("verdict" => "No problems found.", "summary" => ""), fakectx(mkjob()); model_name="M"))
     @test !occursin("@admin", body)
     tri = Dict{String,Any}("summary" => "s", "kind" => "bug", "labels" => ["bug", "made-up"],
         "duplicates" => Any[Dict{String,Any}("number" => 12, "reason" => "same")],
