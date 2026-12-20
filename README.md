@@ -3,8 +3,8 @@
 Automated, advisory review of pull requests and triage of new issues in the FluxML
 organization, run from a maintainer's machine with their Claude subscription. It comments;
 it never approves, merges, pushes or closes. Comments go out under the maintainer's own
-account (or a GitHub App), and each starts with a banner saying it is AI-generated and was
-not checked by a human.
+account (or a GitHub App), and each starts with a banner saying it is AI-generated and not
+necessarily checked by a human.
 
 ## How it works
 

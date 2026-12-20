@@ -240,7 +240,7 @@ end
 end
 
 @testset "banner" begin
-    @test AIReview.banner("review") == "> 🤖 AI-generated review, possibly helpful, not checked by a human.\n"
+    @test AIReview.banner("review") == "> 🤖 AI-generated review, possibly helpful, not necessarily checked by a human.\n"
     @test AIReview.run_line("Claude Opus 5.5", 9, 0) == "Claude Opus 5.5, 9 turns, no code runs"
     @test AIReview.run_line("Claude Opus 5.5", 1, 3) == "Claude Opus 5.5, 1 turn, 3 code runs"
     @test AIReview.run_line("Claude Opus 5.5") == "Claude Opus 5.5"

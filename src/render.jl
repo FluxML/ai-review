@@ -68,7 +68,7 @@ function filelink(repo, sha, file, line)
     return "[`$file`]($url)"
 end
 
-banner(what) = "> 🤖 AI-generated $what, possibly helpful, not checked by a human.\n"
+banner(what) = "> 🤖 AI-generated $what, possibly helpful, not necessarily checked by a human.\n"
 
 plural(n, what) = n == 0 ? "no $(what)s" : n == 1 ? "1 $what" : "$n $(what)s"
 
