@@ -9,6 +9,7 @@ include("github.jl")
 include("select.jl")
 include("coordination.jl")
 include("feedback.jl")
+include("screen.jl")
 include("routing.jl")
 include("checkout.jl")
 include("render.jl")
@@ -42,7 +43,7 @@ function known_secrets(cfg, gh)
             isempty(get(ENV, var, "")) || push!(SECRET_CACHE, ENV[var])
         end
     end
-    return vcat(SECRET_CACHE, isempty(gh.token) ? String[] : [gh.token])
+    return vcat(SECRET_CACHE, filter(!isempty, [gh.token; collect(values(gh.owner_tokens))]))
 end
 
 function refresh_usage!(cfg, st)
@@ -67,15 +68,15 @@ function write_inputs!(cfg, ctx)
     return JSON.json(JSON.parse(read(joinpath(PROMPTS, "$kind-schema.json"), String)))
 end
 
-function run_review(cfg, ctx, model, schema, broker)
+function run_review(cfg, ctx, model, schema, broker; system="system", prompt="prompt", tag="")
     input = joinpath(ctx.workdir, "input")
     loc = local_mode(cfg)
-    system_file = loc ? joinpath(input, "system.local.md") : "$WORK/input/system.md"
-    prompt = joinpath(input, loc ? "prompt.local.md" : "prompt.md")
+    system_file = loc ? joinpath(input, "$system.local.md") : "$WORK/input/$system.md"
+    prompt = joinpath(input, loc ? "$prompt.local.md" : "$prompt.md")
     mcp = broker === nothing ? nothing : mcp_config(broker; host=loc ? "127.0.0.1" : "host.containers.internal")
     timeout = 60 * cfg["models"]["timeout_minutes"]
     args = claude_args(cfg, model; schema, system_file, mcp)
-    log = joinpath(logs_dir(cfg), "$(basename(ctx.workdir))-$model.jsonl")
+    log = joinpath(logs_dir(cfg), "$(basename(ctx.workdir))-$(isempty(tag) ? "" : "$tag-")$model.jsonl")
     return run_claude(reviewer_cmd(cfg, args; workdir=ctx.workdir, timeout_s=timeout), prompt, log; timeout_s=timeout + 60)
 end
 
@@ -96,14 +97,14 @@ function keeping_subscription(f, cfg, gh, job; log)
     gh.app_id == 0 && cfg["mode"]["post"] || return f()
     node = get(job.item, "node_id", nothing)
     prior = node === nothing ? nothing : try
-        thread_subscription(gh, node)
+        thread_subscription(gh, node; owner=first(split(job.repo, '/')))
     catch e
         log("could not read the thread subscription: " * sprint(showerror, e)); nothing
     end
     result = f()
     if prior in ("UNSUBSCRIBED", "IGNORED")
         try
-            set_thread_subscription!(gh, node, prior)
+            set_thread_subscription!(gh, node, prior; owner=first(split(job.repo, '/')))
         catch e
             log("could not restore the thread subscription: " * sprint(showerror, e))
         end
@@ -203,8 +204,19 @@ function process_job!(cfg, gh, st, job::Job; log=logline, keep=false, reg=nothin
         end
         ctx, _ = prep
         (why = stale_reason(cfg, gh, reg, job)) === nothing || (log("skip $key: $why"); return nothing)
+        can_run = ctx.can_run && cfg["runner"]["mode"] == "podman"
+        check = nothing
+        if can_run && needs_screening(cfg, job)
+            check = screen_pr!(cfg, st, ctx; log)
+            log("security check of $key with $(check.model): $(check.verdict)")
+            check.verdict == "malicious" && log("ALERT $key: the security check judged the PR malicious: $(check.summary)")
+            if !check.safe
+                can_run = false
+                open(io -> print(io, screen_note(check)), joinpath(workdir, "input", "prompt.md"), "a")
+            end
+        end
         schema = write_inputs!(cfg, ctx)
-        if ctx.can_run && cfg["runner"]["mode"] == "podman"
+        if can_run
             ok, out = install_deps(cfg, workdir; log)
             if ok
                 broker = start_socket_broker(args -> run_code(cfg, workdir, args; log), joinpath(workdir, "run.sock"))
@@ -251,7 +263,8 @@ function process_job!(cfg, gh, st, job::Job; log=logline, keep=false, reg=nothin
         entry = Dict{String,Any}("at" => isotime(), "sha" => job.sha, "model" => res.model_id, "model_name" => name,
                                  "cost_usd" => res.cost_usd, "turns" => res.turns, "route_reasons" => reasons,
                                  "runs" => broker === nothing ? 0 : length(broker.calls), "output" => res.output,
-                                 "shadow" => !cfg["mode"]["post"], "log" => res.log)
+                                 "shadow" => !cfg["mode"]["post"], "log" => res.log,
+                                 "security_check" => check === nothing ? "not needed" : check.verdict)
         entry["url"] = publish!(cfg, gh, st, ctx, body, labels, entry; log)
         delete!(entry, "output")
         job.kind == :pr ? push!(st.data["prs"][key]["reviews"], entry) : (st.data["issues"][key] = entry)
@@ -273,6 +286,7 @@ end
 function poll_once(cfg; log=logline)
     st = load_state(state_path(cfg))
     gh = GitHub(cfg)
+    cfg = with_repos(cfg, resolve_repos(cfg, gh))
     reg = load_registry(cfg, gh; log)
     try
         process_feedback!(cfg, gh, st, reg; log)
@@ -297,7 +311,15 @@ function serve(cfg; log=logline)
     check_posting_identity(cfg, GitHub(cfg))
     cfg["mode"]["post"] && get(cfg["github"], "post_as", "app") == "user" && !uses_token_file(cfg) &&
         log("WARNING: posting with the gh CLI's token, which can push code; a fine-grained token in github.token_file is safer")
-    log("ai-review started: $(join(cfg["github"]["repos"], ", ")); posting $(cfg["mode"]["post"] ? "on, as the $(cfg["github"]["post_as"] == "app" ? "GitHub App" : "maintainer's account")" : "off (shadow)")")
+    if cfg["mode"]["post"] && uses_token_file(cfg)
+        gh = GitHub(cfg)
+        for owner in unique(first(split(fullrepo(cfg, r), '/')) for r in cfg["github"]["repos"] if r != "*")
+            lowercase(owner) == lowercase(cfg["github"]["org"]) || haskey(gh.owner_tokens, lowercase(owner)) ||
+                log("WARNING: no token for $owner in github.token_files: posting to its repos will fail")
+        end
+    end
+    repos = cfg["github"]["repos"] == ["*"] ? "all non-archived $(cfg["github"]["org"]) repos" : join(cfg["github"]["repos"], ", ")
+    log("ai-review started: $repos; posting $(cfg["mode"]["post"] ? "on, as the $(cfg["github"]["post_as"] == "app" ? "GitHub App" : "maintainer's account")" : "off (shadow)")")
     while true
         try
             poll_once(cfg; log)
@@ -365,7 +387,10 @@ function main(args=ARGS)
     cmd == "review" && return review_one(cfg, args[2]; keep="--keep" in args)
     cmd == "status" && return status(cfg; probe="--probe" in args)
     cmd == "setup" && return ensure_proxy(cfg)
-    cmd == "refresh" && return refresh_depot(cfg; log=logline)
+    if cmd == "refresh"
+        active = resolve_repos(cfg, GitHub(cfg); active_days=cfg["runner"]["depot_active_days"])
+        return refresh_depot(with_repos(cfg, active); log=logline)
+    end
     error("unknown command $cmd")
 end
 

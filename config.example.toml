@@ -2,13 +2,17 @@
 
 [github]
 org = "FluxML"
-repos = ["Flux.jl", "NNlib.jl", "Zygote.jl", "Optimisers.jl"]
+# "*": every non-archived, non-fork repo of the org; other entries add repos, also of other orgs.
+repos = ["*", "JuliaML/MLUtils.jl", "JuliaML/MLCore.jl", "JuliaGraphs/GraphNeuralNetworks.jl"]
+exclude_repos = ["ai-review"]
 # Who posts: "user" posts as you, with a banner saying the comment is AI-generated and not
 # checked by a human; "app" posts as the GitHub App below.
 post_as = "user"
 # Your token for "user": a fine-grained token (see the README). If the file is missing, the
 # bot falls back to $GITHUB_TOKEN, then to `gh auth token`, which can push code.
 token_file = "~/.config/ai-review/github-token"
+# A fine-grained token belongs to one organization: one more per other organization in `repos`.
+token_files = { JuliaML = "~/.config/ai-review/github-token-juliaml", JuliaGraphs = "~/.config/ai-review/github-token-juliagraphs" }
 app_id = 0
 installation_id = 0            # 0: looked up from the org
 private_key = "~/.config/ai-review/app.pem"
@@ -64,6 +68,13 @@ total_pause = 0.70             # pause when all your use passes this
 usage_max_age_minutes = 20
 
 [runner]
+# Whose code the `run` tool executes: "everyone", or "members" of the repository's
+# organization. The sandbox has no network, no tokens and no view of the host; what remains
+# is the risk of a container escape, larger on the GPU (writable root, the NVIDIA driver).
+run_code_for = "everyone"
+# Before any non-member's PR code is installed or run, a read-only check looks for malicious
+# code (the strong model for first-time contributors); unless it says "safe", nothing runs.
+screen_outsiders = true
 mode = "podman"                # "local" runs Claude directly with no code execution (development only)
 cpus = 8
 cpuset = "8-15"

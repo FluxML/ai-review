@@ -6,7 +6,11 @@ mutable struct GitHub
     key_path::String
     token::String
     expires::DateTime
+    owner_tokens::Dict{String,String}   # lowercased owner => token, for repos of other organizations
 end
+
+GitHub(api, org, app_id, installation_id, key_path, token, expires) =
+    GitHub(api, org, app_id, installation_id, key_path, token, expires, Dict{String,String}())
 
 struct GitHubError <: Exception
     status::Int
@@ -21,7 +25,15 @@ function GitHub(cfg::AbstractDict; api="https://api.github.com")
     if get(g, "post_as", "app") == "app" && g["app_id"] != 0
         return GitHub(api, g["org"], g["app_id"], g["installation_id"], expandpath(g["private_key"]), "", DateTime(0))
     end
-    return GitHub(api, g["org"], 0, 0, "", personal_token(g), typemax(DateTime))
+    owners = Dict{String,String}(lowercase(o) => strip(read(expandpath(f), String))
+                                 for (o, f) in get(g, "token_files", Dict()) if isfile(expandpath(f)))
+    return GitHub(api, g["org"], 0, 0, "", personal_token(g), typemax(DateTime), owners)
+end
+
+"The token for a request: the owner's own (`github.token_files`) for its repos, else the default."
+function token_for(gh::GitHub, url; owner=nothing)
+    owner === nothing && (m = match(r"/repos/([^/]+)/", url); owner = m === nothing ? nothing : m.captures[1])
+    owner === nothing ? token!(gh) : get(gh.owner_tokens, lowercase(owner), token!(gh))
 end
 
 "The maintainer's token: the dedicated token file if present, else \$GITHUB_TOKEN, else the gh CLI's."
@@ -40,11 +52,30 @@ function whoami(gh::GitHub)
     return JSON.parse(String(HTTP.request("GET", "$(gh.api)/app", hdr).body))["slug"] * "[bot]"
 end
 
+"""
+The repos to watch: `github.repos`, where "*" stands for every non-archived, non-fork repo of
+the org, minus `github.exclude_repos`. With `active_days`, "*" keeps only repos pushed to since.
+"""
+function resolve_repos(cfg, gh; active_days=nothing)
+    g = cfg["github"]
+    names = String[]
+    for r in g["repos"]
+        r == "*" || (push!(names, r); continue)
+        for x in ghpaged(gh, "/orgs/$(g["org"])/repos"; query=Dict("type" => "all", "per_page" => "100"))
+            (x["archived"] || x["fork"] || get(x, "disabled", false)) && continue
+            active_days === nothing || parsetime(x["pushed_at"]) >= now(UTC) - Day(active_days) || continue
+            push!(names, x["name"])
+        end
+    end
+    excluded = Set(basename.(get(g, "exclude_repos", String[])))
+    return unique(filter(n -> !(basename(n) in excluded), names))
+end
+
 uses_token_file(cfg) = (f = expandpath(get(cfg["github"], "token_file", ""));
                         !isempty(f) && isfile(f))
 
-function ghgraphql(gh::GitHub, query, variables=Dict{String,Any}())
-    r = ghjson(ghrequest(gh, "POST", "/graphql"; body=Dict("query" => query, "variables" => variables)))
+function ghgraphql(gh::GitHub, query, variables=Dict{String,Any}(); owner=nothing)
+    r = ghjson(ghrequest(gh, "POST", "/graphql"; body=Dict("query" => query, "variables" => variables), owner))
     haskey(r, "errors") && error("GraphQL: " * JSON.json(r["errors"]))
     return r["data"]
 end
@@ -52,9 +83,10 @@ end
 const SUBSCRIPTION_QUERY = "query(\$id: ID!) { node(id: \$id) { ... on Subscribable { viewerSubscription } } }"
 const SUBSCRIPTION_MUTATION = "mutation(\$id: ID!, \$state: SubscriptionState!) { updateSubscription(input: {subscribableId: \$id, state: \$state}) { subscribable { viewerSubscription } } }"
 
-thread_subscription(gh, node_id) = ghgraphql(gh, SUBSCRIPTION_QUERY, Dict("id" => node_id))["node"]["viewerSubscription"]
-set_thread_subscription!(gh, node_id, state) =
-    ghgraphql(gh, SUBSCRIPTION_MUTATION, Dict("id" => node_id, "state" => state))
+thread_subscription(gh, node_id; owner=nothing) =
+    ghgraphql(gh, SUBSCRIPTION_QUERY, Dict("id" => node_id); owner)["node"]["viewerSubscription"]
+set_thread_subscription!(gh, node_id, state; owner=nothing) =
+    ghgraphql(gh, SUBSCRIPTION_MUTATION, Dict("id" => node_id, "state" => state); owner)
 
 b64url(x) = replace(base64encode(x), '+' => '-', '/' => '_', '=' => "")
 
@@ -85,9 +117,9 @@ function token!(gh::GitHub)
 end
 
 function ghrequest(gh::GitHub, method, path; query=nothing, body=nothing,
-                   accept="application/vnd.github+json", allow=())
+                   accept="application/vnd.github+json", allow=(), owner=nothing)
     url = startswith(path, "http") ? path : gh.api * path
-    hdr = ["Authorization" => "Bearer $(token!(gh))", "Accept" => accept,
+    hdr = ["Authorization" => "Bearer $(token_for(gh, url; owner))", "Accept" => accept,
            "X-GitHub-Api-Version" => "2022-11-28", "User-Agent" => "ai-review"]
     payload = body === nothing ? nothing : JSON.json(body)
     payload === nothing || push!(hdr, "Content-Type" => "application/json")
