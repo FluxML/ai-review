@@ -23,6 +23,11 @@ JuliaGraphs/GraphNeuralNetworks.jl.
 - **Code execution**: the agent has a `run` tool that executes Julia in a throwaway
   container with the PR head or the merge base installed, for benchmarks and reproductions.
   GPU runs use the package and CUDA resolved together in one environment.
+  Between polls the service keeps these fresh: it updates the package registry hourly, so a
+  review resolves the newest releases allowed by the PR's compat bounds; refreshes the shared
+  depot nightly, updating the tools environment (CUDA, cuDNN, BenchmarkTools, Chairmarks); and
+  rebuilds the images weekly on fresh base images. The Julia minor version and the Claude CLI
+  version are pinned in the Containerfiles.
   Every author's code runs, on CPU and on the GPU when it is free; set
   `runner.run_code_for = "members"` to run only code by members of the repository's
   organization.
@@ -105,7 +110,7 @@ mkdir -p ~/.config/ai-review && cp config.example.toml ~/.config/ai-review/confi
 bin/ai-review setup && bin/ai-review refresh      # proxy, network, shared Julia depot
 bin/ai-review review FluxML/Flux.jl#1234          # one shadow review, to check everything
 cp systemd/* ~/.config/systemd/user/ && systemctl --user daemon-reload
-systemctl --user enable --now ai-review.service ai-review-refresh.timer
+systemctl --user enable --now ai-review.service
 ```
 
 To post as yourself, create a fine-grained token at

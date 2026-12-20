@@ -286,6 +286,36 @@ function run_code(cfg, workdir, args; log=println)
     return "[$status, $(round(dt; digits=1)) s wall time]\n$out", code != 0
 end
 
+"Update the shared depot's registry, so that installs resolve against recent releases."
+function update_registry(cfg; log=println)
+    ensure_proxy(cfg)
+    r = cfg["runner"]
+    out, code, dt = capture(`podman run $(sandbox_flags(cfg, "air-registry")) --network=$NETWORK
+                             -e HTTPS_PROXY=$PROXY_URL -e HTTP_PROXY=$PROXY_URL -e JULIA_PKG_SERVER=$(r["julia_pkg_server"])
+                             -e JULIA_DEPOT_PATH=/depot/shared: -e HOME=/tmp -v $(shared_depot(cfg)):/depot/shared:rw
+                             --timeout=600 $(r["runner_image"]) julia --startup-file=no -e "using Pkg; Pkg.Registry.update()"`)
+    log("registry update: exit $code after $(round(Int, dt)) s" * (code == 0 ? "" : "\n" * last(out, 2000)))
+    return code == 0
+end
+
+const CONTAINERS = joinpath(dirname(@__DIR__), "containers")
+
+"Rebuild the images on fresh base images (Julia patch releases, security fixes); the Claude CLI stays pinned."
+function rebuild_images(cfg; log=println)
+    r = cfg["runner"]
+    ok = true
+    for (c, image) in (("reviewer", r["reviewer_image"]), ("runner", r["runner_image"]), ("proxy", r["proxy_image"]))
+        id() = strip(read(pipeline(ignorestatus(`podman image inspect --format '{{.Id}}' $image`); stderr=devnull), String))
+        old = id()
+        out, code, dt = capture(`podman build --pull=newer -q -t $image $(joinpath(CONTAINERS, c))`; limit=4000)
+        log("image $c: exit $code after $(round(Int, dt)) s" * (code == 0 ? (id() == old ? ", unchanged" : ", updated") : "\n" * out))
+        ok &= code == 0
+        code == 0 && !isempty(old) && id() != old && run(pipeline(ignorestatus(`podman rmi $old`); stdout=devnull, stderr=devnull))
+    end
+    run(pipeline(ignorestatus(`podman rm -f $PROXY_NAME`); stdout=devnull, stderr=devnull))   # restarts from the new image
+    return ok
+end
+
 "Start the allowlisting proxy and its internal network if they are not running."
 function ensure_proxy(cfg)
     # No DNS on the internal network: containers there resolve nothing and reach only the proxy's address.
@@ -338,7 +368,7 @@ function refresh_depot(cfg; log=println)
     script = """
         using Pkg
         Pkg.Registry.update()
-        Pkg.activate("tools"; shared=true); Pkg.add($(repr(tools)))
+        Pkg.activate("tools"; shared=true); Pkg.add($(repr(tools))); Pkg.update()
         for p in $(repr(repos))
             try
                 Pkg.activate(p); Pkg.instantiate()
