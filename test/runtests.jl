@@ -95,13 +95,14 @@ end
         "performance" => Dict{String,Any}("assessment" => "possible_regression", "details" => "allocs",
                                           "benchmark_script" => "using Chairmarks\n@b sum(rand(10))"),
         "escalate" => false)
-    body = render_review(out, fakectx(mkjob()); model_name="Claude Sonnet 5.5")
+    body = render_review(out, fakectx(mkjob()); model_name="Claude Sonnet 5.5", turns=9, runs=1)
     @test startswith(body, AIReview.COMMENT_MARKER)
     @test occursin("[`src/a.jl:3`](https://github.com/FluxML/Zygote.jl/blob/abcdef1234567/src/a.jl#L3)", body)
     @test occursin("`../../etc/passwd`", body)
     @test findfirst("[blocker]", body).start < findfirst("[minor]", body).start
     @test occursin("possible regression", body) && occursin("```julia", body)
-    @test occursin("🧔‍♂️🤖  Assisted by Claude Sonnet 5.5", body)
+    @test occursin("commit `abcdef1`\n<sub>Claude Sonnet 5.5, 9 turns, 1 code run</sub>\n", body)
+    @test !occursin("Assisted by", body) && endswith(body, "</details>\n")
     @test !occursin("@admin", body)
     tri = Dict{String,Any}("summary" => "s", "kind" => "bug", "labels" => ["bug", "made-up"],
         "duplicates" => Any[Dict{String,Any}("number" => 12, "reason" => "same")],
@@ -239,8 +240,10 @@ end
 end
 
 @testset "banner" begin
-    @test startswith(AIReview.banner("review"), "> 🤖 AI-generated review, not checked by a human")
-    @test occursin("Assisted by Claude Sonnet 5.5", AIReview.footer("Claude Sonnet 5.5"))
+    @test AIReview.banner("review") == "> 🤖 AI-generated review, possibly helpful, not checked by a human.\n"
+    @test AIReview.run_line("Claude Opus 5.5", 9, 0) == "Claude Opus 5.5, 9 turns, no code runs"
+    @test AIReview.run_line("Claude Opus 5.5", 1, 3) == "Claude Opus 5.5, 1 turn, 3 code runs"
+    @test AIReview.run_line("Claude Opus 5.5") == "Claude Opus 5.5"
 end
 
 @testset "head moved" begin

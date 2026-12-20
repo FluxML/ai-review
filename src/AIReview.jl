@@ -287,8 +287,9 @@ function process_job!(cfg, gh, st, job::Job; log=logline, keep=false, reg=nothin
         name = pretty_model(res.model_id)
         mk = marker(; kind=job.kind == :pr ? "review" : "triage", sha=job.sha, by=reg === nothing ? "" : reg.self,
                     n=job.kind == :pr ? count(r -> !haskey(r, "skipped"), st.data["prs"][key]["reviews"]) + 1 : 1)
-        render(inline) = job.kind == :pr ? render_review(res.output, ctx; model_name=name, marker=mk, inline) :
-                                           render_triage(res.output, ctx; model_name=name, marker=mk)
+        runs = broker === nothing ? 0 : length(broker.calls)
+        render(inline) = job.kind == :pr ? render_review(res.output, ctx; model_name=name, turns=res.turns, runs, marker=mk, inline) :
+                                           render_triage(res.output, ctx; model_name=name, turns=res.turns, runs, marker=mk)
         inline = job.kind == :pr ? inline_findings(res.output, diff_lines(read(joinpath(workdir, "input", "pr.diff"), String))) : Any[]
         body = render(Any[])
         labels = job.kind == :issue ? valid_labels(res.output, ctx.labels_available) : String[]
@@ -299,7 +300,7 @@ function process_job!(cfg, gh, st, job::Job; log=logline, keep=false, reg=nothin
         end
         entry = Dict{String,Any}("at" => isotime(), "sha" => job.sha, "model" => res.model_id, "model_name" => name,
                                  "cost_usd" => res.cost_usd, "turns" => res.turns, "route_reasons" => reasons,
-                                 "runs" => broker === nothing ? 0 : length(broker.calls), "output" => res.output,
+                                 "runs" => runs, "output" => res.output,
                                  "shadow" => !cfg["mode"]["post"], "log" => res.log,
                                  "security_check" => check === nothing ? "not needed" : check.verdict)
         entry["url"] = publish!(cfg, gh, st, ctx, render, inline, labels, entry; log)

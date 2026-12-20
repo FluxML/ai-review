@@ -68,9 +68,17 @@ function filelink(repo, sha, file, line)
     return "[`$file`]($url)"
 end
 
-banner(what) = "> 🤖 AI-generated $what, not checked by a human: possibly helpful, possibly wrong.\n"
+banner(what) = "> 🤖 AI-generated $what, possibly helpful, not checked by a human.\n"
 
-footer(model_name) = "\n🧔‍♂️🤖  Assisted by $model_name\n"
+plural(n, what) = n == 0 ? "no $(what)s" : n == 1 ? "1 $what" : "$n $(what)s"
+
+"Which model wrote it and how much it did, e.g. \"Claude Opus 5.5, 9 turns, 3 code runs\"."
+function run_line(model_name, turns=nothing, runs=nothing)
+    parts = [string(model_name)]
+    turns isa Integer && push!(parts, plural(turns, "turn"))
+    runs isa Integer && push!(parts, plural(runs, "code run"))
+    return join(parts, ", ")
+end
 
 function capped(body)
     length(body) <= MAX_COMMENT && return body
@@ -133,7 +141,7 @@ end
 
 inline_review_body(model_name) =
     "<!-- ai-review inline-review -->\n" * banner("comments on specific lines") *
-    "\nThe summary is in the AI review comment of this pull request.\n" * footer(model_name)
+    "\nBy $model_name. The summary is in the AI review comment of this pull request.\n"
 
 "What the shadow file shows of the comments that would go on specific lines."
 function shadow_inline(inline)
@@ -146,13 +154,14 @@ function shadow_inline(inline)
     return String(take!(io))
 end
 
-function render_review(out::AbstractDict, ctx; model_name, marker="<!-- ai-review -->", inline=Any[])
+function render_review(out::AbstractDict, ctx; model_name, turns=nothing, runs=nothing, marker="<!-- ai-review -->", inline=Any[])
     job = ctx.job
     io = IOBuffer()
     println(io, marker)
     println(io, banner("review"))
     risk = get(out, "risk", "unknown")
-    println(io, "### AI review · risk: **$(sanitize(risk))** · commit `$(first(job.sha, 7))`\n")
+    println(io, "### AI review · risk: **$(sanitize(risk))** · commit `$(first(job.sha, 7))`")
+    println(io, "<sub>", run_line(model_name, turns, runs), "</sub>\n")
     println(io, sanitize(get(out, "summary", "")), "\n")
     rr = get(out, "risk_reason", "")
     isempty(rr) || println(io, "<sub>Risk: ", sanitize(rr), "</sub>\n")
@@ -187,16 +196,16 @@ function render_review(out::AbstractDict, ctx; model_name, marker="<!-- ai-revie
         foreach(c -> println(io, "- ", sanitize(c)), checks)
         println(io, "\n</details>\n")
     end
-    print(io, footer(model_name))
-    return capped(String(take!(io)))
+    return capped(rstrip(String(take!(io))) * "\n")
 end
 
-function render_triage(out::AbstractDict, ctx; model_name, marker="<!-- ai-review -->")
+function render_triage(out::AbstractDict, ctx; model_name, turns=nothing, runs=nothing, marker="<!-- ai-review -->")
     job = ctx.job
     io = IOBuffer()
     println(io, marker)
     println(io, banner("triage"))
-    println(io, "### AI triage · $(sanitize(get(out, "kind", "issue")))\n")
+    println(io, "### AI triage · $(sanitize(get(out, "kind", "issue")))")
+    println(io, "<sub>", run_line(model_name, turns, runs), "</sub>\n")
     println(io, sanitize(get(out, "summary", "")), "\n")
     dups = get(out, "duplicates", Any[])
     if !isempty(dups)
@@ -230,8 +239,7 @@ function render_triage(out::AbstractDict, ctx; model_name, marker="<!-- ai-revie
         foreach(m -> println(io, "- ", sanitize(m)), missing_info)
         println(io)
     end
-    print(io, footer(model_name))
-    return capped(String(take!(io)))
+    return capped(rstrip(String(take!(io))) * "\n")
 end
 
 valid_labels(out, available; max=4) =
