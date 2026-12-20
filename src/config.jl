@@ -68,6 +68,7 @@ const DEFAULTS = Dict{String,Any}(
         "token_secret" => "claude_token",
         "depot_active_days" => 90,
         "run_code_for" => "everyone",
+        "screen_outsiders" => true,
         "cpus" => 8,
         "cpuset" => "8-15",
         "memory" => "32g",

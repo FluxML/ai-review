@@ -1,0 +1,15 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["verdict", "summary", "concerns"],
+  "properties": {
+    "verdict": {"type": "string", "enum": ["safe", "suspicious", "malicious"]},
+    "summary": {"type": "string", "maxLength": 800},
+    "concerns": {
+      "type": "array", "maxItems": 20,
+      "items": {"type": "object", "additionalProperties": false, "required": ["file", "reason"],
+                "properties": {"file": {"type": "string"}, "line": {"type": "integer"},
+                               "reason": {"type": "string", "maxLength": 400}}}
+    }
+  }
+}

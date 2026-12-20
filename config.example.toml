@@ -72,6 +72,9 @@ usage_max_age_minutes = 20
 # organization. The sandbox has no network, no tokens and no view of the host; what remains
 # is the risk of a container escape, larger on the GPU (writable root, the NVIDIA driver).
 run_code_for = "everyone"
+# Before any non-member's PR code is installed or run, a read-only check looks for malicious
+# code (the strong model for first-time contributors); unless it says "safe", nothing runs.
+screen_outsiders = true
 mode = "podman"                # "local" runs Claude directly with no code execution (development only)
 cpus = 8
 cpuset = "8-15"
