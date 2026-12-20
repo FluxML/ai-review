@@ -22,6 +22,7 @@ JuliaGraphs/GraphNeuralNetworks.jl.
   the config), the `breaking` label, or when Sonnet asks for a deeper look.
 - **Code execution**: the agent has a `run` tool that executes Julia in a throwaway
   container with the PR head or the merge base installed, for benchmarks and reproductions.
+  GPU runs use the package and CUDA resolved together in one environment.
   Every author's code runs, on CPU and on the GPU when it is free; set
   `runner.run_code_for = "members"` to run only code by members of the repository's
   organization.

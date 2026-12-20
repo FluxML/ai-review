@@ -153,14 +153,23 @@ function prepare_dirs!(workdir)
     chmod(p, 0o777)
 end
 
-"Install the dependencies of the head and base checkouts, then precompile them offline."
-function install_deps(cfg, workdir; log=println)
-    r = cfg["runner"]
-    ensure_proxy(cfg)
-    prepare_dirs!(workdir)
-    tag = basename(workdir)
-    shared = shared_depot(cfg)
-    script = """
+# CUDA comes from the shared tools environment, stacked after the checkout's. Julia takes
+# each dependency from the first environment that has it, so a checkout pinning part of the
+# GPU stack at other versions breaks loading CUDA. GPU runs use instead a copy of the tools
+# environment with the package added, resolved together (#15).
+gpu_env(workdir, checkout) = joinpath(workdir, "depot", "environments", "gpu-$checkout")
+run_project(workdir, checkout, gpu) =
+    gpu && isdir(gpu_env(workdir, checkout)) ? "/depot/review/environments/gpu-$checkout" : "/work/$checkout"
+
+function is_package(checkout)
+    f = joinpath(checkout, "Project.toml")
+    isfile(f) || return false
+    p = try TOML.parsefile(f) catch; return false end
+    return haskey(p, "name") && haskey(p, "uuid")
+end
+
+function install_script(gpu_checkouts)
+    return """
         using Pkg
         for p in ("/work/head", "/work/base")
             isdir(p) || continue
@@ -168,7 +177,33 @@ function install_deps(cfg, workdir; log=println)
             t = joinpath(p, "test")
             isfile(joinpath(t, "Project.toml")) && (Pkg.activate(t); Pkg.instantiate())
         end
+        tools = "/depot/shared/environments/tools"
+        for d in $(repr(gpu_checkouts))
+            isfile(joinpath(tools, "Project.toml")) || break
+            env = "/depot/review/environments/gpu-" * d
+            try
+                mkpath(env)
+                for f in readdir(tools)
+                    (f == "Project.toml" || startswith(f, "Manifest")) && write(joinpath(env, f), read(joinpath(tools, f)))
+                end
+                Pkg.activate(env); Pkg.develop(path="/work/" * d)
+            catch e
+                @warn "no GPU environment for the " * d * " checkout" exception=e
+                rm(env; recursive=true, force=true)
+            end
+        end
         """
+end
+
+"Install the dependencies of the head and base checkouts, then precompile them offline."
+function install_deps(cfg, workdir; log=println)
+    r = cfg["runner"]
+    ensure_proxy(cfg)
+    prepare_dirs!(workdir)
+    tag = basename(workdir)
+    shared = shared_depot(cfg)
+    gpu = r["gpu"] ? [d for d in ("head", "base") if is_package(joinpath(workdir, d))] : String[]
+    script = install_script(gpu)
     mounts = String[]
     for d in ("head", "base")
         isdir(joinpath(workdir, d)) && append!(mounts, ["-v", "$(joinpath(workdir, d)):/work/$d:rw"])
@@ -194,7 +229,23 @@ function install_deps(cfg, workdir; log=println)
                                 -e JULIA_PKG_OFFLINE=true --timeout=$(r["install_timeout_seconds"])
                                 $(r["runner_image"]) julia --startup-file=no -e $pre`, "air-precompile-$tag", workdir)
     log("precompile: exit $code2 after $(round(Int, dt2)) s" * (why2 === nothing ? "" : ", stopped: $why2"))
-    return code2 == 0 && why2 === nothing, out * out2 * (why2 === nothing ? "" : "\nStopped: $why2.")
+    code2 == 0 && why2 === nothing || return false, out * out2 * (why2 === nothing ? "" : "\nStopped: $why2.")
+    built = filter(d -> isdir(gpu_env(workdir, d)), gpu)
+    isempty(built) && return true, out * out2
+    pre_gpu = """
+        using Pkg
+        for d in $(repr(built))
+            Pkg.activate("/depot/review/environments/gpu-" * d); Pkg.precompile()
+        end
+        """
+    # With the GPU visible, or CUDA's runtime package selects no toolkit when it compiles.
+    name = "air-precompile-gpu-$tag"
+    out3, code3, dt3, why3 = guarded_capture(cfg, `podman run $(sandbox_flags(cfg, name; gpu=true)) --network=none $common
+                                -e JULIA_PKG_OFFLINE=true --timeout=$(r["install_timeout_seconds"])
+                                $(r["runner_image"]) julia --startup-file=no -e $pre_gpu`, name, workdir)
+    log("GPU environment ($(join(built, ", "))): exit $code3 after $(round(Int, dt3)) s" * (why3 === nothing ? "" : ", stopped: $why3"))
+    code3 == 0 && why3 === nothing || foreach(d -> rm_sandboxed(gpu_env(workdir, d)), built)
+    return true, out * out2
 end
 
 "The `run` tool: execute `args[\"code\"]` in a sandbox. Returns (text, iserror)."
@@ -225,7 +276,7 @@ function run_code(cfg, workdir, args; log=println)
               "--timeout=$timeout", "-e", "JULIA_NUM_THREADS=$(r["cpus"])", "-e", "JULIA_PKG_OFFLINE=true"]
     name = "air-run-$(basename(workdir))-$k"
     cmd = `podman run $(sandbox_flags(cfg, name; gpu)) $limits $DEPOT_ENV $mounts -w /work/run
-           $(r["runner_image"]) julia --startup-file=no --project=/work/$checkout /work/run/script.jl`
+           $(r["runner_image"]) julia --startup-file=no --project=$(run_project(workdir, checkout, gpu)) /work/run/script.jl`
     out, code, dt, why = guarded_capture(cfg, cmd, name, workdir)
     log("run $k ($checkout$(gpu ? ", gpu" : "")): exit $code after $(round(Int, dt)) s" * (why === nothing ? "" : ", stopped: $why"))
     status = why !== nothing ? "stopped: $why" :
