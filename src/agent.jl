@@ -14,12 +14,14 @@ end
 local_mode(cfg) = cfg["runner"]["mode"] == "local"
 api_key_auth(cfg) = get(cfg["budget"], "auth", "subscription") == "api_key"
 
-function claude_args(cfg, model; schema=nothing, system_file=nothing, mcp=nothing, max_turns=cfg["models"]["max_turns"])
+function claude_args(cfg, model; schema=nothing, system_file=nothing, mcp=nothing, max_turns=cfg["models"]["max_turns"],
+                     effort=cfg["models"]["effort"])
     allowed = mcp === nothing ? "Read,Grep,Glob" : "Read,Grep,Glob,mcp__runner__run"
     args = ["-p", "--model", model, "--output-format", "stream-json", "--verbose",
             "--tools", "Read,Grep,Glob", "--allowedTools", allowed,
             "--permission-mode", "dontAsk", "--restricted", "--strict-mcp-config",
             "--no-session-persistence", "--disable-slash-commands", "--max-turns", string(max_turns)]
+    isempty(effort) || append!(args, ["--effort", effort])
     schema === nothing || append!(args, ["--json-schema", schema])
     system_file === nothing || append!(args, ["--append-system-prompt-file", system_file])
     mcp === nothing || append!(args, ["--mcp-config", mcp])
@@ -95,7 +97,7 @@ end
 function probe_usage(cfg, logdir)
     prompt = joinpath(logdir, "probe-prompt.txt")
     write(prompt, "Reply with the single word: ok")
-    args = claude_args(cfg, cfg["budget"]["probe_model"]; max_turns=1)
+    args = claude_args(cfg, cfg["budget"]["probe_model"]; max_turns=1, effort="low")
     args[findfirst(==("--tools"), args)+1] = ""
     return run_claude(reviewer_cmd(cfg, args; timeout_s=120), prompt, joinpath(logdir, "probe.jsonl"); timeout_s=180)
 end

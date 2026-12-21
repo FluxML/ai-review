@@ -123,6 +123,9 @@ end
     @test AIReview.shadow_ref("see #12 and FluxML/Flux.jl#3", "FluxML/NNlib.jl") == "see FluxML/NNlib.jl#12 and FluxML/Flux.jl#3"
     @test pretty_model("claude-sonnet-5-5") == "Claude Sonnet 5.5"
     @test pretty_model("claude-opus-5-5[1m]") == "Claude Opus 5.5"
+    args = AIReview.claude_args(cfg, "sonnet")
+    @test args[findfirst(==("--effort"), args)+1] == "xhigh"
+    @test "--effort" ∉ AIReview.claude_args(cfg, "sonnet"; effort="")
 end
 
 limit(u5, u7) = Dict{String,Any}("status" => "allowed", "unifiedWindows" => Dict{String,Any}(

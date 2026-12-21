@@ -45,6 +45,7 @@ const DEFAULTS = Dict{String,Any}(
     "models" => Dict{String,Any}(
         "default" => "sonnet",
         "strong" => "opus",
+        "effort" => "xhigh",
         "strong_diff_lines" => 800,
         "strong_globs" => [".github/**", "**/Project.toml"],
         "strong_labels" => ["breaking"],
