@@ -49,6 +49,7 @@ triage_issues = true
 [models]
 default = "sonnet"
 strong = "opus"
+effort = "xhigh"               # low, medium, high, xhigh, max; "" for Claude Code's default
 strong_diff_lines = 800
 strong_globs = [".github/**", "**/Project.toml"]
 strong_labels = ["breaking"]

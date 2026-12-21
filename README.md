@@ -19,7 +19,8 @@ JuliaGraphs/GraphNeuralNetworks.jl.
 - **Issues**: one triage comment on each new issue: possible duplicates, whether it is
   already fixed, a reproduction when allowed, where to look, missing information, labels.
 - **Models**: Sonnet by default. Opus for large diffs, sensitive paths (per-repo globs in
-  the config), the `breaking` label, or when Sonnet asks for a deeper look.
+  the config), the `breaking` label, or when Sonnet asks for a deeper look. Both run at
+  `xhigh` effort (`models.effort` in the config).
 - **Code execution**: the agent has a `run` tool that executes Julia in a throwaway
   container with the PR head or the merge base installed, for benchmarks and reproductions.
   GPU runs use the package and CUDA resolved together in one environment.
