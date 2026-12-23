@@ -183,7 +183,19 @@ end
 
 bullets(io, xs) = (foreach(x -> println(io, "- ", x), xs); println(io))
 
-"What supports the review, collapsed: checks, what stayed unverified, the risk's reason, measurements."
+const PERFORMANCE_LABELS = Dict("no_concern" => "no concern", "measured_no_change" => "no measurable change",
+    "possible_regression" => "possible regression", "measured_regression" => "regression", "measured_improvement" => "improvement")
+
+"The performance result in one line; empty when performance cannot change."
+function render_performance(out)
+    perf = get(out, "performance", nothing)
+    label = perf isa AbstractDict ? get(PERFORMANCE_LABELS, get(perf, "assessment", ""), "") : ""
+    isempty(label) && return ""
+    details = field(perf, "details")
+    return "**Performance:** $label." * (isempty(details) ? "" : " $details") * "\n"
+end
+
+"What supports the review, collapsed: checks, what stayed unverified, the risk's reason, the benchmark."
 function render_evidence(out)
     io = IOBuffer()
     checks, limits = items(out, "checks_run"), items(out, "limitations")
@@ -192,12 +204,8 @@ function render_evidence(out)
     reason = field(out, "risk_reason")
     isempty(reason) || println(io, "**Risk:** ", reason, "\n")
     perf = get(out, "performance", nothing)
-    if perf isa AbstractDict && get(perf, "assessment", "not_applicable") ∉ ("not_applicable", "no_concern")
-        details = field(perf, "details")
-        println(io, "**Performance:** ", replace(sanitize(perf["assessment"]), "_" => " "), isempty(details) ? "" : ". $details", "\n")
-        script = something(get(perf, "benchmark_script", ""), "")
-        isempty(script) || println(io, fence(script), "\n")
-    end
+    script = perf isa AbstractDict ? something(get(perf, "benchmark_script", ""), "") : ""
+    isempty(script) || println(io, "**Benchmark**\n\n", fence(script), "\n")
     body = String(take!(io))
     return isempty(body) ? "" : "<details><summary>Checks and limitations</summary>\n\n$body</details>\n"
 end
@@ -224,6 +232,8 @@ function render_review(out::AbstractDict, ctx; model_name, turns=nothing, runs=n
 
     assessment, before = field(out, "assessment"), items(out, "before_merge")
     isempty(assessment) || println(io, "#### Assessment\n\n", assessment, "\n")
+    performance = render_performance(out)
+    isempty(performance) || println(io, performance)
     if length(before) == 1
         println(io, "**Before merging:** ", only(before), "\n")
     elseif !isempty(before)

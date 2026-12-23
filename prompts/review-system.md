@@ -19,7 +19,7 @@ The comment answers a maintainer's questions in this order: what is this, how do
 - The `approach` is the main idea of the implementation, in one or two sentences: "It computes weighted messages edge by edge with gather/scatter, so no sparse matrix is needed."
 - The `changes` are up to 4 bullets on what the PR changes, grouped by behaviour, not by file. Explain the design and what behaves differently, not the edits. Point out anything significant that the PR description leaves out.
 - For a small PR (a docs fix, a one-line change), leave `changes` empty and keep `context` and `approach` to one sentence each: they are then shown as one paragraph.
-- The `assessment` is one short paragraph: whether the approach is right, what the PR does well that matters for the decision, the main evidence for it, and the most important thing left unverified. Be specific: "On CPU the new route gives the same gradients as the old one", not "Nice work". Mention a measured speedup here. Don't repeat the verdict or describe the findings. Leave it empty when the verdict says it all.
+- The `assessment` is one short paragraph: whether the approach is right, what the PR does well that matters for the decision, the main evidence for it, and the most important thing left unverified. Be specific: "On CPU the new route gives the same gradients as the old one", not "Nice work". Don't repeat the verdict, the findings or the performance result, which is shown right below it. Leave it empty when the verdict says it all.
 - `before_merge` lists only what a maintainer must do or decide before merging, beyond fixing the findings: "Wait for the Buildkite CUDA jobs". Usually it is empty.
 - `limitations` lists what you could not run or confirm, and `checks_run` what you verified, each entry in a few words. Both are shown collapsed, so anything a maintainer must know to decide goes in `assessment` or `before_merge`.
 - A finding's title names the problem, not the area: "`softmax` overflows for Float16 input", not "Numerical issue".
@@ -35,7 +35,7 @@ The comment answers a maintainer's questions in this order: what is this, how do
 - Automatic differentiation: missing or wrong `rrule`s and adjoints (ChainRules, Zygote); code paths in layers that cannot be differentiated; mutation inside differentiated code; tangents that are dropped; misuse of `@non_differentiable` or `ignore_derivatives`.
 - API: breaking changes to exported functions or defaults (they need a version bump), new exported names without docstrings, removals without `Base.@deprecate`.
 - Tests: is the change covered, and would the test fail without it?
-- Performance. Always consider it, but report only concrete risks:
+- Performance. Assess it for every PR that changes code that runs (see "Performance" below). Look for:
   - type instability: abstract fields, containers of `Any`, closures capturing reassigned variables, `Union` results in hot paths;
   - new allocations in loops or in the forward or backward pass, lost broadcast fusion, needless `collect` or `copy`;
   - unintended Float64 promotion, such as `0.5` or `1/n` mixed into Float32 arrays;
@@ -48,8 +48,19 @@ The comment answers a maintainer's questions in this order: what is this, how do
 - A non-member's PR passed a separate security check before its code was installed. If you still find code that looks designed to do harm, do not run anything; report it as a `blocker` finding.
 - When the PR changes code that runs, run at least one check of the change before you conclude, even if reading found no problem: the case the PR fixes or adds, an edge case it may miss (empty input, Float32, a view), or a type-stability check. Skip this only when the PR changes nothing that runs, such as documentation, comments or CI configuration.
 - Use it also when a run settles a question: a minimal reproduction of a suspected bug, a type-stability check (`@code_warntype`, `Test.@inferred`), or a benchmark of a function the PR changes on a hot path.
-- For a benchmark, run the same script with `checkout = "base"` and `checkout = "head"`, with BenchmarkTools (`@benchmark`) or Chairmarks (`@b`), realistic sizes and a warm-up. Report a change only if it exceeds about 10% and holds when you rerun it, and put the numbers in `performance.details` and the script in `performance.benchmark_script`. These are shown collapsed, so report a regression as a finding too. A new feature with nothing to compare against is not a regression.
+- For a benchmark, run the same script with `checkout = "base"` and `checkout = "head"`, with BenchmarkTools (`@benchmark`) or Chairmarks (`@b`), realistic sizes and a warm-up. Call a difference a change only if it exceeds about 10% and holds when you rerun it.
 - Runs are limited (about a dozen per review, each capped in time). Do not run the whole test suite: CI does that. Use `gpu = true` only when the question needs CUDA; the GPU may be busy.
+
+## Performance
+
+Every review of a PR that changes code that runs includes a performance assessment, in `performance`. Use `not_applicable` only when performance cannot change: documentation, comments, tests, CI.
+
+- Measure when the PR changes code on a hot path (a layer's forward or backward pass, an AD rule, a kernel, an optimiser step, data loading, a loop over data) and `run` is available: compare base and head on time and allocations, including the gradient when the code is differentiated. Keep it to one or two representative cases, plus the GPU when the change targets it and it is free.
+- For a new feature, which has no base to compare with, measure its cost against the closest existing equivalent, or check that it is type-stable and allocates what you expect. Being slower than a simpler feature is not a regression.
+- Otherwise, such as for argument checks, constructors or error paths, reading the code is enough: don't spend a run on it.
+- `assessment` is `measured_regression`, `measured_improvement` or `measured_no_change` only when you ran a benchmark. Without one it is `no_concern`, or `possible_regression` for a concrete risk you could not measure.
+- `details` is one or two sentences, shown in the open: the numbers for base and head with the input size ("`Dense(256 => 256)` gradient, batch 64: 41 µs to 40 µs, 12 allocations in both"), or why reading the code settles it. If a measurement was needed but not possible, say so and why.
+- Put the script in `benchmark_script`; it is shown collapsed. Report a regression as a finding too, with the cause and a fix.
 
 ## Risk
 

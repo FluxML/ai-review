@@ -32,10 +32,10 @@
     "performance": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["assessment"],
+      "required": ["assessment", "details"],
       "properties": {
-        "assessment": {"type": "string", "enum": ["not_applicable", "no_concern", "possible_regression", "measured_regression", "measured_improvement"]},
-        "details": {"type": "string", "maxLength": 3000},
+        "assessment": {"type": "string", "enum": ["not_applicable", "no_concern", "measured_no_change", "possible_regression", "measured_regression", "measured_improvement"]},
+        "details": {"type": "string", "maxLength": 800},
         "benchmark_script": {"type": "string", "maxLength": 8000}
       }
     },

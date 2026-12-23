@@ -111,7 +111,11 @@ end
     @test occursin("no findings, low risk\n\n**Fine.**\n\nWhy. Idea.\n\n<sub>",
                    review(verdict="Fine.", risk="low", context="Why.", approach="Idea.", changes=[], assessment="", before_merge=[], findings=[]))
     @test occursin("**Before merging:**\n\n- a\n- b\n", review(before_merge=["a", "b"]))
-    @test !occursin("Performance", review(performance=Dict("assessment" => "no_concern", "details" => "d")))
+    perf(a) = review(assessment="Sound.", performance=Dict("assessment" => a, "details" => "d"), before_merge=["x"])
+    @test occursin("Sound.\n\n**Performance:** no concern. d\n\n**Before merging:** x\n", perf("no_concern"))
+    @test !occursin("Performance", perf("not_applicable"))
+    schema = JSON.parse(read(joinpath(AIReview.PROMPTS, "review-schema.json"), String))
+    @test issetequal(schema["properties"]["performance"]["properties"]["assessment"]["enum"], ["not_applicable"; keys(AIReview.PERFORMANCE_LABELS)...])
     sevs(xs...) = AIReview.count_findings([Dict("severity" => x) for x in xs])
     @test sevs("nit", "major", "nit") == "1 major, 2 nits" && sevs("minor", "minor") == "2 minor findings"
     fix(s) = AIReview.render_fix(Dict("suggestion" => s))
