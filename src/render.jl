@@ -129,13 +129,29 @@ end
 inline_key(f) = first(bytes2hex(sha256(string(f["file"], "\n", strip(string(get(f, "title", "")))))), 12)
 const INLINE_MARKER = r"<!-- ai-review inline key=([0-9a-f]+) -->"
 
+const SEVERITY_LABELS = Dict("blocker" => "🔴 Blocker", "major" => "🟠 Major", "minor" => "🟡 Minor", "nit" => "⚪ Nit")
+const MAX_OPEN_FIX = 500
+
+severity_label(f) = get(SEVERITY_LABELS, get(f, "severity", ""), "⚪ Note")
+one_line(s) = strip(replace(sanitize(s), r"\s+" => " "))
+bold_line(s) = replace(one_line(s), "**" => "")
+field(d, key) = strip(sanitize(get(d, key, "")))
+items(d, key) = filter!(!isempty, [one_line(x) for x in something(get(d, key, nothing), Any[])])
+
+"A finding's suggestion: in the open when short, collapsed when long."
+function render_fix(f)
+    fix = field(f, "suggestion")
+    isempty(fix) && return ""
+    length(fix) > MAX_OPEN_FIX && return "\n<details><summary>Suggested fix</summary>\n\n$fix\n\n</details>\n"
+    return "\n**Fix:**$(startswith(fix, "```") ? "\n\n" : " ")$fix\n"
+end
+
 function render_inline(f)
     io = IOBuffer()
     println(io, "<!-- ai-review inline key=$(inline_key(f)) -->")
-    println(io, "🤖 **[$(sanitize(get(f, "severity", "")))]** ", sanitize(get(f, "title", "")), "\n")
-    println(io, sanitize(get(f, "explanation", "")))
-    sug = something(get(f, "suggestion", ""), "")
-    isempty(sug) || println(io, "\n<details><summary>Suggestion</summary>\n\n", sanitize(sug), "\n</details>")
+    println(io, "🤖 **$(severity_label(f)): ", bold_line(get(f, "title", "")), "**\n")
+    println(io, field(f, "explanation"))
+    print(io, render_fix(f))
     return capped(String(take!(io)))
 end
 
@@ -154,58 +170,82 @@ function shadow_inline(inline)
     return String(take!(io))
 end
 
+"The findings by severity, e.g. \"1 major, 2 minor findings\"."
+function count_findings(findings)
+    isempty(findings) && return "no findings"
+    counts = [(sev, count(f -> get(f, "severity", "nit") == sev, findings)) for sev in ("blocker", "major", "minor", "nit")]
+    filter!(c -> c[2] > 0, counts)
+    isempty(counts) && return plural(length(findings), "finding")
+    text = join((sev == "nit" ? plural(n, sev) : "$n $sev" for (sev, n) in counts), ", ")
+    sev, n = last(counts)
+    return sev == "nit" ? text : text * (n == 1 ? " finding" : " findings")
+end
+
+bullets(io, xs) = (foreach(x -> println(io, "- ", x), xs); println(io))
+
+"What supports the review, collapsed: checks, what stayed unverified, the risk's reason, measurements."
+function render_evidence(out)
+    io = IOBuffer()
+    checks, limits = items(out, "checks_run"), items(out, "limitations")
+    isempty(checks) || (println(io, "**Checked**\n"); bullets(io, checks))
+    isempty(limits) || (println(io, "**Not verified**\n"); bullets(io, limits))
+    reason = field(out, "risk_reason")
+    isempty(reason) || println(io, "**Risk:** ", reason, "\n")
+    perf = get(out, "performance", nothing)
+    if perf isa AbstractDict && get(perf, "assessment", "not_applicable") ∉ ("not_applicable", "no_concern")
+        details = field(perf, "details")
+        println(io, "**Performance:** ", replace(sanitize(perf["assessment"]), "_" => " "), isempty(details) ? "" : ". $details", "\n")
+        script = something(get(perf, "benchmark_script", ""), "")
+        isempty(script) || println(io, fence(script), "\n")
+    end
+    body = String(take!(io))
+    return isempty(body) ? "" : "<details><summary>Checks and limitations</summary>\n\n$body</details>\n"
+end
+
 function render_review(out::AbstractDict, ctx; model_name, turns=nothing, runs=nothing, marker="<!-- ai-review -->", inline=Any[])
     job = ctx.job
     io = IOBuffer()
     println(io, marker)
-    println(io, banner("review"))
-    risk = get(out, "risk", "unknown")
-    println(io, "### AI review · risk: **$(sanitize(risk))** · commit `$(first(job.sha, 7))`")
-    println(io, "<sub>", run_line(model_name, turns, runs), "</sub>\n")
-    verdict = strip(replace(sanitize(get(out, "verdict", "")), r"\s+" => " "))
-    isempty(verdict) || println(io, "**", replace(verdict, "**" => ""), "**\n")
-    summary = strip(sanitize(get(out, "summary", "")))
-    isempty(summary) || println(io, summary, "\n")
-    strengths = filter!(!isempty, [strip(replace(sanitize(s), r"\s+" => " ")) for s in get(out, "strengths", Any[])])
-    if !isempty(strengths)
-        println(io, "**Strengths**\n")
-        foreach(s -> println(io, "- ", s), strengths)
-        println(io)
-    end
-    rr = get(out, "risk_reason", "")
-    isempty(rr) || println(io, "<sub>Risk: ", sanitize(rr), "</sub>\n")
     findings = sort(collect(get(out, "findings", Any[])); by=f -> get(SEVERITY_ORDER, get(f, "severity", "nit"), 5))
-    if !isempty(findings)
-        println(io, "**Findings**\n")
-        for (i, f) in enumerate(findings)
-            loc = filelink(job.repo, job.sha, get(f, "file", nothing), get(f, "line", nothing))
-            println(io, "$i. **[$(sanitize(get(f, "severity", "")))]** ", sanitize(get(f, "title", "")),
-                    isempty(loc) ? "" : " — $loc", any(x -> x === f, inline) ? " (see the comment on that line)" : "")
-            any(x -> x === f, inline) && continue
-            println(io, "   ", replace(sanitize(get(f, "explanation", "")), "\n" => "\n   "))
-            sug = get(f, "suggestion", "")
-            if !isempty(something(sug, ""))
-                println(io, "   <details><summary>Suggestion</summary>\n\n   ",
-                        replace(sanitize(sug), "\n" => "\n   "), "\n   </details>")
-            end
-        end
-        println(io)
+    println(io, "### 🤖 AI review: ", count_findings(findings), ", ", sanitize(get(out, "risk", "unknown")), " risk\n")
+    verdict = bold_line(get(out, "verdict", ""))
+    isempty(verdict) || println(io, "**", verdict, "**\n")
+
+    context, approach, changes = field(out, "context"), field(out, "approach"), items(out, "changes")
+    if isempty(changes)   # a small PR: one paragraph, no headings
+        intro = join(filter(!isempty, [context, approach]), " ")
+        isempty(intro) || println(io, intro, "\n")
+    else
+        isempty(context) || println(io, "#### Context\n\n", context, "\n")
+        println(io, "#### What the PR does\n")
+        isempty(approach) || println(io, approach, "\n")
+        bullets(io, changes)
     end
-    perf = get(out, "performance", nothing)
-    if perf isa AbstractDict && get(perf, "assessment", "not_applicable") != "not_applicable"
-        println(io, "**Performance:** ", replace(sanitize(perf["assessment"]), "_" => " "),
-                isempty(get(perf, "details", "")) ? "" : " — " * sanitize(perf["details"]), "\n")
-        script = get(perf, "benchmark_script", "")
-        isempty(something(script, "")) || println(io, "<details><summary>Benchmark script</summary>\n\n",
-                                                   fence(script), "\n</details>\n")
+
+    assessment, before = field(out, "assessment"), items(out, "before_merge")
+    isempty(assessment) || println(io, "#### Assessment\n\n", assessment, "\n")
+    if length(before) == 1
+        println(io, "**Before merging:** ", only(before), "\n")
+    elseif !isempty(before)
+        println(io, "**Before merging:**\n")
+        bullets(io, before)
     end
-    checks = get(out, "checks_run", Any[])
-    if !isempty(checks)
-        println(io, "<details><summary>What I checked</summary>\n")
-        foreach(c -> println(io, "- ", sanitize(c)), checks)
-        println(io, "\n</details>\n")
+
+    isempty(findings) || println(io, "#### Findings\n")
+    for (i, f) in enumerate(findings)
+        println(io, "**$i. $(severity_label(f)): ", bold_line(get(f, "title", "")), "**\n")
+        loc = filelink(job.repo, job.sha, get(f, "file", nothing), get(f, "line", nothing))
+        posted = any(x -> x === f, inline)
+        isempty(loc) || println(io, loc, posted ? " (see the comment on that line)" : "", "\n")
+        posted && continue
+        println(io, field(f, "explanation"))
+        println(io, render_fix(f))
     end
-    return capped(rstrip(String(take!(io))) * "\n")
+
+    footer = "<sub>$(run_line(model_name, turns, runs)), commit `$(first(job.sha, 7))`. AI-generated, not necessarily checked by a human.</sub>\n"
+    evidence = render_evidence(out)
+    isempty(evidence) || println(io, evidence)
+    return capped(String(take!(io)) * footer)
 end
 
 function render_triage(out::AbstractDict, ctx; model_name, turns=nothing, runs=nothing, marker="<!-- ai-review -->")

@@ -1,11 +1,15 @@
 {
   "type": "object",
   "additionalProperties": false,
-  "required": ["verdict", "summary", "strengths", "risk", "findings", "performance", "escalate"],
+  "required": ["verdict", "context", "approach", "changes", "assessment", "before_merge", "limitations", "risk", "findings", "performance", "escalate"],
   "properties": {
     "verdict": {"type": "string", "maxLength": 200},
-    "summary": {"type": "string", "maxLength": 2000},
-    "strengths": {"type": "array", "maxItems": 5, "items": {"type": "string", "maxLength": 400}},
+    "context": {"type": "string", "maxLength": 800},
+    "approach": {"type": "string", "maxLength": 500},
+    "changes": {"type": "array", "maxItems": 4, "items": {"type": "string", "maxLength": 400}},
+    "assessment": {"type": "string", "maxLength": 1200},
+    "before_merge": {"type": "array", "maxItems": 3, "items": {"type": "string", "maxLength": 300}},
+    "limitations": {"type": "array", "maxItems": 6, "items": {"type": "string", "maxLength": 300}},
     "risk": {"type": "string", "enum": ["low", "medium", "high"]},
     "risk_reason": {"type": "string", "maxLength": 500},
     "findings": {
