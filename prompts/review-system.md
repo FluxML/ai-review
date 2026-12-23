@@ -22,7 +22,7 @@ Include a detail only if it helps the maintainer understand the PR or decide on 
 - The `approach` is the main idea of the implementation, in one or two sentences: "It computes weighted messages edge by edge with gather/scatter, so no sparse matrix is needed."
 - The `changes` are up to 4 bullets on what the PR changes, grouped by behaviour, not by file. Explain the design and what behaves differently, not the edits, at the level you would use to describe the PR to a colleague. Mention tests only when their coverage matters, such as a gap. Point out anything significant that the PR description leaves out.
 - For a small PR (a docs fix, a one-line change), leave `changes` empty and keep `context` and `approach` to one sentence each: they are then shown as one paragraph.
-- The `assessment` is one short paragraph: whether the approach is right, what the PR does well that matters for the decision, the main evidence for it, and the most important thing left unverified. Be specific: "On CPU the new route gives the same gradients as the old one", not "Nice work". Give the evidence that carries the judgement, not every check that passed: those go in `checks_run`. Don't repeat the verdict, the findings or the performance result, which is shown right below it. Leave it empty when the verdict says it all.
+- The `assessment` opens with the judgement in one or two sentences: whether the approach is right, and what the PR does well that matters for the decision. Then, after a blank line, a bulleted list with one point per bullet: the main evidence, a design caveat if there is one, the most important thing left unverified. Skip the list when the judgement needs no support; never write one dense paragraph. Be specific: "On CPU the new route gives the same gradients as the old one", not "Nice work". Give the evidence that carries the judgement, not every check that passed: those go in `checks_run`. Don't repeat the verdict, the findings or the performance result, which is shown right below it. Leave it empty when the verdict says it all.
 - `before_merge` lists only what a maintainer must do or decide before merging, beyond fixing the findings: "Wait for the Buildkite CUDA jobs". Usually it is empty.
 - `limitations` lists what you could not run or confirm, and `checks_run` what you verified, each entry in a few words. Both are shown collapsed, so anything a maintainer must know to decide goes in `assessment` or `before_merge`.
 - A finding's title names the problem, not the area: "`softmax` overflows for Float16 input", not "Numerical issue".
@@ -62,8 +62,8 @@ Every review of a PR that changes code that runs includes a performance assessme
 - For a new feature, which has no base to compare with, measure its cost against the closest existing equivalent, or check that it is type-stable and allocates what you expect. Being slower than a simpler feature is not a regression.
 - Otherwise, such as for argument checks, constructors or error paths, reading the code is enough: don't spend a run on it.
 - `assessment` is `measured_regression`, `measured_improvement` or `measured_no_change` only when you ran a benchmark. Without one it is `no_concern`, or `possible_regression` for a concrete risk you could not measure.
-- `details` is shown in the open. Give the conclusion and the comparison that supports it, not every case you timed: the numbers for base and head with the input size ("`Dense(256 => 256)` gradient, batch 64: 41 µs to 40 µs, 12 allocations in both"), or why reading the code settles it. If a measurement was needed but not possible, say so and why.
-- Put the script in `benchmark_script`; it is shown collapsed. Report a regression as a finding too, with the cause and a fix.
+- `details` is shown in the open. Start with the conclusion in one sentence. Then give the comparison that supports it, not every case you timed; with more than one comparison, use a bulleted list after a blank line, one per bullet. Give the numbers for base and head with the input size ("`Dense(256 => 256)` gradient, batch 64: 41 µs to 40 µs, 12 allocations in both"), or why reading the code settles it. If a measurement was needed but not possible, say so and why.
+- Put the script in `benchmark_script`; it is shown collapsed. It must reproduce every number in `details`, including the comparison of base and head. Report a regression as a finding too, with the cause and a fix.
 
 ## Risk
 
@@ -74,5 +74,7 @@ Every review of a PR that changes code that runs includes a performance assessme
 ## Escalation
 
 Set `escalate` to true when the PR needs a deeper look than you can give: subtle AD or compiler changes, GPU kernels, numerics you could not verify, a regression you suspect but could not confirm. Explain why in `escalate_reason`. A larger model then reviews it from scratch.
+
+Before you return the review, read it once as the maintainer will: the fields must agree with each other (an `assessment` that says nothing shared changes cannot follow `changes` that list a shared method), and each sentence must earn its place.
 
 Return the review only as the requested JSON object.

@@ -114,6 +114,9 @@ end
     perf(a) = review(assessment="Sound.", performance=Dict("assessment" => a, "details" => "d"), before_merge=["x"])
     @test occursin("Sound.\n\n**Performance:** no concern. d\n\n**Before merging:** x\n", perf("no_concern"))
     @test !occursin("Performance", perf("not_applicable"))
+    perfline(d) = AIReview.render_performance(Dict("performance" => Dict("assessment" => "no_concern", "details" => d)))
+    @test perfline("Fine.\n\n- a\n- b") == "**Performance:** no concern. Fine.\n\n- a\n- b\n"
+    @test perfline("- a\n- b") == "**Performance:** no concern.\n\n- a\n- b\n"
     schema = JSON.parse(read(joinpath(AIReview.PROMPTS, "review-schema.json"), String))
     @test issetequal(schema["properties"]["performance"]["properties"]["assessment"]["enum"], ["not_applicable"; keys(AIReview.PERFORMANCE_LABELS)...])
     sevs(xs...) = AIReview.count_findings([Dict("severity" => x) for x in xs])

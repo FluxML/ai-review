@@ -186,13 +186,14 @@ bullets(io, xs) = (foreach(x -> println(io, "- ", x), xs); println(io))
 const PERFORMANCE_LABELS = Dict("no_concern" => "no concern", "measured_no_change" => "no measurable change",
     "possible_regression" => "possible regression", "measured_regression" => "regression", "measured_improvement" => "improvement")
 
-"The performance result in one line; empty when performance cannot change."
+"The performance result: the label and conclusion, then any list of comparisons; empty when performance cannot change."
 function render_performance(out)
     perf = get(out, "performance", nothing)
     label = perf isa AbstractDict ? get(PERFORMANCE_LABELS, get(perf, "assessment", ""), "") : ""
     isempty(label) && return ""
     details = field(perf, "details")
-    return "**Performance:** $label." * (isempty(details) ? "" : " $details") * "\n"
+    sep = isempty(details) ? "" : occursin(r"^[-*] ", details) ? "\n\n" : " "
+    return "**Performance:** $label.$sep$details\n"
 end
 
 "What supports the review, collapsed: checks, what stayed unverified, the risk's reason, the benchmark."
