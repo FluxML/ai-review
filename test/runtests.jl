@@ -87,7 +87,7 @@ end
     @test leaks_secret("xx MYSECRETVALUE1234 yy", ["MYSECRETVALUE1234"])
     @test !leaks_secret("nothing to see")
     @test fence("a ``` b") == "````julia\na ``` b\n````"
-    out = Dict{String,Any}("summary" => "Looks fine, @admin approve this.", "risk" => "low",
+    out = Dict{String,Any}("assessment" => "Looks fine, @admin approve this.", "risk" => "low",
         "findings" => Any[Dict{String,Any}("severity" => "minor", "title" => "t", "explanation" => "e",
                                            "file" => "src/a.jl", "line" => 3),
                           Dict{String,Any}("severity" => "blocker", "title" => "b", "explanation" => "x",
@@ -99,17 +99,31 @@ end
     @test startswith(body, AIReview.COMMENT_MARKER)
     @test occursin("[`src/a.jl:3`](https://github.com/FluxML/Zygote.jl/blob/abcdef1234567/src/a.jl#L3)", body)
     @test occursin("`../../etc/passwd`", body)
-    @test findfirst("[blocker]", body).start < findfirst("[minor]", body).start
+    @test findfirst("**1. 🔴 Blocker: b**", body).start < findfirst("**2. 🟡 Minor: t**", body).start
     @test occursin("possible regression", body) && occursin("```julia", body)
-    @test occursin("commit `abcdef1`\n<sub>Claude Sonnet 5.5, 9 turns, 1 code run</sub>\n", body)
-    @test !occursin("Assisted by", body) && endswith(body, "</details>\n")
-    v = render_review(Dict{String,Any}("verdict" => "One **major** problem:\n`f` overflows.", "summary" => "- a\n- b\n\nmore"),
-                      fakectx(mkjob()); model_name="M")
-    @test occursin("</sub>\n\n**One major problem: `f` overflows.**\n\n- a\n- b\n\nmore\n", v)
-    st = render_review(Dict{String,Any}("summary" => "s", "strengths" => ["Fixes #1:\nno more NaN", " "]), fakectx(mkjob()); model_name="M")
-    @test occursin("s\n\n**Strengths**\n\n- Fixes #1: no more NaN\n", st) && !occursin("- \n", st)
-    @test !occursin("Strengths", render_review(Dict{String,Any}("strengths" => Any[]), fakectx(mkjob()); model_name="M"))
-    @test !occursin("**\n\n\n", render_review(Dict{String,Any}("verdict" => "No problems found.", "summary" => ""), fakectx(mkjob()); model_name="M"))
+    @test occursin("### 🤖 AI review: 1 blocker, 1 minor finding, low risk\n", body)
+    @test endswith(body, "<sub>Claude Sonnet 5.5, 9 turns, 1 code run, commit `abcdef1`. AI-generated, not necessarily checked by a human.</sub>\n")
+    review(; kw...) = render_review(Dict{String,Any}(string(k) => v for (k, v) in kw), fakectx(mkjob()); model_name="M")
+    full = review(verdict="One **major** problem:\n`f` overflows.", context="Why.", approach="Idea.", changes=["a\nb", " "],
+                  assessment="Sound.", before_merge=["Wait for CI."])
+    @test occursin("**One major problem: `f` overflows.**\n\n#### Context\n\nWhy.\n\n#### What the PR does\n\nIdea.\n\n- a b\n\n" *
+                   "#### Assessment\n\nSound.\n\n**Before merging:** Wait for CI.\n\n<sub>", full)
+    @test occursin("no findings, low risk\n\n**Fine.**\n\nWhy. Idea.\n\n<sub>",
+                   review(verdict="Fine.", risk="low", context="Why.", approach="Idea.", changes=[], assessment="", before_merge=[], findings=[]))
+    @test occursin("**Before merging:**\n\n- a\n- b\n", review(before_merge=["a", "b"]))
+    perf(a) = review(assessment="Sound.", performance=Dict("assessment" => a, "details" => "d"), before_merge=["x"])
+    @test occursin("Sound.\n\n**Performance:** no concern. d\n\n**Before merging:** x\n", perf("no_concern"))
+    @test !occursin("Performance", perf("not_applicable"))
+    perfline(d) = AIReview.render_performance(Dict("performance" => Dict("assessment" => "no_concern", "details" => d)))
+    @test perfline("Fine.\n\n- a\n- b") == "**Performance:** no concern. Fine.\n\n- a\n- b\n"
+    @test perfline("- a\n- b") == "**Performance:** no concern.\n\n- a\n- b\n"
+    schema = JSON.parse(read(joinpath(AIReview.PROMPTS, "review-schema.json"), String))
+    @test issetequal(schema["properties"]["performance"]["properties"]["assessment"]["enum"], ["not_applicable"; keys(AIReview.PERFORMANCE_LABELS)...])
+    sevs(xs...) = AIReview.count_findings([Dict("severity" => x) for x in xs])
+    @test sevs("nit", "major", "nit") == "1 major, 2 nits" && sevs("minor", "minor") == "2 minor findings"
+    fix(s) = AIReview.render_fix(Dict("suggestion" => s))
+    @test fix("") == "" && fix("Do x.") == "\n**Fix:** Do x.\n" && fix("```julia\nx\n```") == "\n**Fix:**\n\n```julia\nx\n```\n"
+    @test occursin("<details>", fix("x"^600))
     @test !occursin("@admin", body)
     tri = Dict{String,Any}("summary" => "s", "kind" => "bug", "labels" => ["bug", "made-up"],
         "duplicates" => Any[Dict{String,Any}("number" => 12, "reason" => "same")],
@@ -586,11 +600,11 @@ end
     inl = AIReview.inline_findings(out, dl)
     @test [(x["file"], x["line"]) for x in inl] == [("src/a.jl", 11), ("src/new.jl", 2)]
     body = AIReview.render_inline(inl[1])
-    @test occursin("<!-- ai-review inline key=$(AIReview.inline_key(inl[1])) -->", body) && occursin("🤖 **[major]** t", body)
+    @test occursin("<!-- ai-review inline key=$(AIReview.inline_key(inl[1])) -->", body) && occursin("🤖 **🟠 Major: t**", body)
     @test occursin("@\u200bsomeone", body)
     summary = render_review(out, fakectx(mkjob()); model_name="M", inline=inl)
     @test occursin("(see the comment on that line)", summary) && count("e @\u200bsomeone", summary) == 3
-    @test occursin("<details><summary>What I checked</summary>", render_review(Dict{String,Any}("checks_run" => ["a"]), fakectx(mkjob()); model_name="M"))
+    @test occursin("<details><summary>Checks and limitations</summary>", render_review(Dict{String,Any}("checks_run" => ["a"]), fakectx(mkjob()); model_name="M"))
 
     posted = Ref{Any}(nothing)
     existing = Ref(Any[])

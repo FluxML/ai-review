@@ -1,11 +1,15 @@
 {
   "type": "object",
   "additionalProperties": false,
-  "required": ["verdict", "summary", "strengths", "risk", "findings", "performance", "escalate"],
+  "required": ["verdict", "context", "approach", "changes", "assessment", "before_merge", "limitations", "risk", "findings", "performance", "escalate"],
   "properties": {
     "verdict": {"type": "string", "maxLength": 200},
-    "summary": {"type": "string", "maxLength": 2000},
-    "strengths": {"type": "array", "maxItems": 5, "items": {"type": "string", "maxLength": 400}},
+    "context": {"type": "string", "maxLength": 800},
+    "approach": {"type": "string", "maxLength": 500},
+    "changes": {"type": "array", "maxItems": 4, "items": {"type": "string", "maxLength": 400}},
+    "assessment": {"type": "string", "maxLength": 1200},
+    "before_merge": {"type": "array", "maxItems": 3, "items": {"type": "string", "maxLength": 300}},
+    "limitations": {"type": "array", "maxItems": 6, "items": {"type": "string", "maxLength": 300}},
     "risk": {"type": "string", "enum": ["low", "medium", "high"]},
     "risk_reason": {"type": "string", "maxLength": 500},
     "findings": {
@@ -28,10 +32,10 @@
     "performance": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["assessment"],
+      "required": ["assessment", "details"],
       "properties": {
-        "assessment": {"type": "string", "enum": ["not_applicable", "no_concern", "possible_regression", "measured_regression", "measured_improvement"]},
-        "details": {"type": "string", "maxLength": 3000},
+        "assessment": {"type": "string", "enum": ["not_applicable", "no_concern", "measured_no_change", "possible_regression", "measured_regression", "measured_improvement"]},
+        "details": {"type": "string", "maxLength": 1200},
         "benchmark_script": {"type": "string", "maxLength": 8000}
       }
     },

@@ -5,7 +5,7 @@ org = "FluxML"
 # "*": every non-archived, non-fork repo of the org; other entries add repos, also of other orgs.
 repos = ["*", "JuliaML/MLUtils.jl", "JuliaML/MLCore.jl", "JuliaGraphs/GraphNeuralNetworks.jl"]
 exclude_repos = ["ai-review"]
-# Who posts: "user" posts as you, with a banner saying the comment is AI-generated and not
+# Who posts: "user" posts as you, with a note saying the comment is AI-generated and not
 # checked by a human; "app" posts as the GitHub App below.
 post_as = "user"
 # Your token for "user": a fine-grained token (see the README). If the file is missing, the
